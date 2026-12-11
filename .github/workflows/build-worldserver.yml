@@ -75,15 +75,32 @@ jobs:
           Write-Host "BOOST_LIB=$($lib.FullName)"
           Get-ChildItem $lib.FullName -Filter "libboost_system*" | Select-Object -First 2 | ForEach-Object { Write-Host $_.Name }
 
-      - name: MySQL 8.0 client libs
+      - name: MySQL 8.4.11 client libs (must match the repack's libmysql.dll)
         shell: pwsh
         run: |
-          curl.exe -L -o mysql.zip "https://cdn.mysql.com/archives/mysql-8.0/mysql-8.0.40-winx64.zip"
+          # 发行包 server 目录里的 libmysql.dll 是 8.4.11。TrinityCore 在
+          # DatabaseWorkerPool 构造函数里做**精确**比对（DatabaseWorkerPool.cpp:147）：
+          #   mysql_get_client_version() == MYSQL_VERSION_ID
+          # 不等就 WPFatal 退出：0xC0000420
+          #   "Used MySQL library version (8.4.11 id 80411) does not match the version
+          #    id used to compile TrinityCore (id 80040)"
+          # 所以必须用 8.4.11 的头文件和 lib 编译（用 8.0.x 编出来的 exe 一启动就崩）。
+          curl.exe -L -o mysql.zip "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.11-winx64.zip"
           & "C:\Program Files\7-Zip\7z.exe" x mysql.zip -oC:\mysql -y | Out-Null
           $root = (Get-ChildItem C:\mysql -Directory | Select-Object -First 1).FullName
-          if (-not (Test-Path "$root\lib\libmysql.lib")) { throw "mysql 包里没有 libmysql.lib" }
+          if (-not (Test-Path "$root\lib\libmysql.lib")) {
+            Get-ChildItem "$root\lib" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name }
+            throw "mysql 包里没有 libmysql.lib"
+          }
+          # 版本自检放在编译之前：错版本两分钟就失败，不用等 35 分钟编译
+          $vh = Get-ChildItem "$root\include" -Recurse -Filter "mysql_version.h" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $vh) { throw "没找到 mysql_version.h，无法校验版本" }
+          $m = Select-String -Path $vh.FullName -Pattern 'MYSQL_VERSION_ID\s+(\d+)' | Select-Object -First 1
+          if (-not $m) { throw "mysql_version.h 里没有 MYSQL_VERSION_ID" }
+          $ver = $m.Matches[0].Groups[1].Value
+          Write-Host "MYSQL_VERSION_ID=$ver  MYSQL_DIR=$root"
+          if ($ver -ne "80411") { throw "MySQL 客户端库 id 是 $ver，必须是 80411（8.4.11），否则 worldserver 启动即断言失败" }
           "MYSQL_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "MYSQL_DIR=$root"
 
       - name: OpenSSL 3
         shell: pwsh
