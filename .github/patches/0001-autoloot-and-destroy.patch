@@ -1,0 +1,83 @@
+diff --git a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+index 4ccd54b..59af903 100644
+--- a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
++++ b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+@@ -7258,7 +7258,12 @@ Result API::loot_corpse(ObjectGuid corpse, bool quest_items_only)
+     // Group with non-FFA loot rules: defer to SendLoot so the rolling /
+     // master-loot pipeline owns the items. We don't auto-grab in that case.
+     Group* group = p_->GetGroup();
+-    if (group && group->GetLootMethod() != FREE_FOR_ALL)
++    // "autoloot on" (the owner order "loot all"): take the corpse here even
++    // when the party's loot method is not free-for-all, instead of only
++    // opening a window for a client that is not there.
++    BotAI* auto_loot_ai = Services::Registry().ai(p_->GetGUID().GetCounter());
++    bool const grab_all = auto_loot_ai && auto_loot_ai->loot_all();
++    if (group && group->GetLootMethod() != FREE_FOR_ALL && !grab_all)
+     {
+         // A self bot plays a character that a real game client is logged in on. That client answers the loot window itself:
+         // with auto loot on it sends the item requests at once, then closes the window. Closing it here, as for a headless
+diff --git a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+index 7964ad6..fabc699 100644
+--- a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+@@ -1604,7 +1604,18 @@ static bool OrderSellItem(Player* sender, Player* bot, std::string const& arg)
+     std::string const name = stacks.front()->GetTemplate()->GetName(loc);
+     if (stacks.front()->GetTemplate()->GetSellPrice() == 0)
+     {
+-        say(fmt::format("{}: a vendor won't buy {}", me, name));
++        // Nothing a vendor would pay for: destroy it, as the /fb panel's
++        // right-click sell asks. Quest items and keys included: the owner
++        // asked for exactly that (no protection).
++        uint32 destroyed = 0;
++        for (Item* it : stacks)
++        {
++            destroyed += it->GetCount();
++            bot->DestroyItem(it->GetBagSlot(), it->GetSlot(), true);
++        }
++        TC_LOG_INFO("playerbot.v2", "[owner_order] {} <- {}: destroy {} ({} item(s), no vendor value)",
++                    me, sender->GetName(), name, destroyed);
++        say(fmt::format("{}: a vendor won't buy {} - destroyed {} of it", me, name, destroyed));
+         return true;
+     }
+     VendorPick const v = PickSellVendor(sender, bot);
+@@ -1673,12 +1684,14 @@ bool OwnerWordOrder(Player* sender, Player* bot, std::string const& n)
+ #endif
+ 
+     // ---- loot -------------------------------------------------------------------------------------------------------
+-    if (n == "loot" || n == "loot all" || n == "loot everything")
++    if (n == "loot" || n == "loot all" || n == "loot everything"
++        || n == "autoloot" || n == "autoloot on" || n == "autoloot off"
++        || n == "auto loot" || n == "auto loot on" || n == "auto loot off")
+     {
+         BotAI* ai = Services::Registry().ai(bid);
+         if (!ai)
+             return true;
+-        bool const all = n != "loot";
++        bool const all = (n != "loot" && n != "autoloot off" && n != "auto loot off");
+         ai->set_loot_all(all);
+         PersistOwnerOrders(bot, ai);
+         TC_LOG_INFO("playerbot.v2", "[owner_order] {} <- {}: loot {}", me, sender->GetName(), all ? "all" : "need-greed");
+@@ -1701,7 +1714,7 @@ bool OwnerWordOrder(Player* sender, Player* bot, std::string const& n)
+         }
+         say("Orders (whisper me, or say it in party / raid chat): follow, stay, come, summon, attack, flee, hold, resume, passive, aggressive.");
+         say("Ask: who, stats, gear, quests, inv, money. Quests: accept [all], drop <quest>, turn in, share.");
+-        say("Town and loot: sell grey, repair, loot / loot all. Raid: pull, pull back, fall back, rally here, formation <x>, spacing <x>, distance <n>, assign, rti.");
++        say("Town and loot: sell grey, repair, loot / loot all / autoloot on|off. Raid: pull, pull back, fall back, rally here, formation <x>, spacing <x>, distance <n>, assign, rti.");
+         say("The whole verb index: 'commands'. Address several bots: all: / tank: / healer: / dps: / <class>: / <Name>: before the order.");
+         return true;
+     }
+diff --git a/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp b/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+index 6ee3d31..95d3b68 100644
+--- a/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+@@ -142,7 +142,9 @@ bool LootDrainFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
+     if (!p) return false;
+     float bx, by, bz; s.position(bx, by, bz);
+     bool emitted = false;
+-    const bool quest_only = s.is_led_by_player();
++    // The owner's "autoloot on" (order "loot all") lifts the player-first
++    // rule: the bot takes every corpse itself, not only its own quest drops.
++    const bool quest_only = s.is_led_by_player() && !ai.loot_all();
+     // A bot its player told "gather on" also skins what the group kills once the player has looted the corpse (Alex Black Cat,
+     // Discord 2026-11-19: alts with Skinning never skinned). Only the skin: the corpse's loot stays the player's.
+     const bool skin_for_player = quest_only && ai.gather_ordered() && p->HasSkill(SKILL_SKINNING_LOCAL);
