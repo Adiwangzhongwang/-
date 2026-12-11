@@ -88,7 +88,11 @@ jobs:
       - name: OpenSSL 3
         shell: pwsh
         run: |
-          choco install openssl --no-progress -y
+          # 必须钉在 3.x：玩家发行包里的服务端目录自带 libcrypto-3-x64.dll / libssl-3-x64.dll
+          # （3.6.5）。不钉版本时 choco 装的是 4.x，编出来的 exe 要 libcrypto-4-x64.dll，
+          # 在发行包机器上直接报"找不到 libcrypto-4-x64.dll"起不来。3.x 系列 ABI 兼容，
+          # 用 3.6.2 头文件链接、跑在 3.6.5 的 DLL 上没有问题。
+          choco install openssl --version=3.6.2 --no-progress -y --allow-downgrade
           # 不同版本的 choco 包装到不同目录（OpenSSL-Win64 / OpenSSL），按头文件定位
           $root = $null
           foreach ($p in @("C:\Program Files\OpenSSL-Win64", "C:\Program Files\OpenSSL", "C:\OpenSSL-Win64")) {
@@ -118,6 +122,20 @@ jobs:
       - name: Build worldserver
         shell: pwsh
         run: cmake --build build --config RelWithDebInfo --target worldserver -- /m:4
+
+      - name: Check the exe wants the OpenSSL 3 dll
+        shell: pwsh
+        run: |
+          # 玩家发行包的服务端目录只有 libcrypto-3-x64.dll / libssl-3-x64.dll。链接到 4.x
+          # 会在那边报"找不到 libcrypto-4-x64.dll"，所以在构建这一步就拦下来。
+          $exe = "build/bin/RelWithDebInfo/worldserver.exe"
+          $txt = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          $want3 = $txt.Contains("libcrypto-3-x64.dll")
+          $want4 = $txt.Contains("libcrypto-4-x64.dll")
+          Write-Host "imports libcrypto-3-x64.dll: $want3"
+          Write-Host "imports libcrypto-4-x64.dll: $want4"
+          if ($want4) { throw "这个 exe 要 libcrypto-4-x64.dll，发行包里没有：把 OpenSSL 钉回 3.x" }
+          if (-not $want3) { throw "exe 里既没有 3.x 也没有 4.x 的 libcrypto 导入名，检查 OpenSSL 链接方式" }
 
       - name: Upload worldserver.exe
         uses: actions/upload-artifact@v4
