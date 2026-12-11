@@ -89,8 +89,20 @@ jobs:
         shell: pwsh
         run: |
           choco install openssl --no-progress -y
-          if (-not (Test-Path "C:\Program Files\OpenSSL-Win64\lib")) { throw "OpenSSL 没装到预期位置" }
-          Get-ChildItem "C:\Program Files\OpenSSL-Win64" | Select-Object -First 6
+          # 不同版本的 choco 包装到不同目录（OpenSSL-Win64 / OpenSSL），按头文件定位
+          $root = $null
+          foreach ($p in @("C:\Program Files\OpenSSL-Win64", "C:\Program Files\OpenSSL", "C:\OpenSSL-Win64")) {
+            if (Test-Path "$p\include\openssl\ssl.h") { $root = $p; break }
+          }
+          if (-not $root) {
+            $d = Get-ChildItem "C:\Program Files" -Directory -Filter "OpenSSL*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($d -and (Test-Path "$($d.FullName)\include\openssl\ssl.h")) { $root = $d.FullName }
+          }
+          if (-not $root) { throw "OpenSSL 头文件没找到（include\openssl\ssl.h）" }
+          "OPENSSL_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "OPENSSL_ROOT=$root"
+          Get-ChildItem $root | Select-Object -First 8 | ForEach-Object { Write-Host $_.Name }
+          Get-ChildItem "$root\lib" -Filter "*ssl*" -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { Write-Host $_.Name }
 
       - name: Configure
         shell: pwsh
@@ -101,7 +113,7 @@ jobs:
             -DBOOST_LIBRARYDIR="$env:BOOST_LIB" `
             -DMYSQL_INCLUDE_DIR="$env:MYSQL_DIR\include" `
             -DMYSQL_LIBRARY="$env:MYSQL_DIR\lib\libmysql.lib" `
-            -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL-Win64"
+            -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT"
 
       - name: Build worldserver
         shell: pwsh
