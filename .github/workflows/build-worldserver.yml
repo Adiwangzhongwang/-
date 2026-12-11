@@ -1,0 +1,110 @@
+name: build-worldserver
+
+# 用途：在 GitHub 云端编译 ForeverCore + PlayerbotV2 的 worldserver.exe
+#
+# 带两个服务端改动（补丁见 .github/patches/）：
+#   1. autoloot on|off  —— 机器人自动拾取开关（持久化，重登保留）
+#   2. /fb 面板右键出售不可出售物品时，直接摧毁（任务物品/钥匙除外）
+#
+# 用法：
+#   1. 新建一个 public 空仓库（Actions 免费、不限分钟）
+#   2. 放两个文件：
+#        .github/workflows/build-windows.yml              <- 本文件
+#        .github/patches/0001-autoloot-and-destroy.patch  <- 补丁
+#   3. Actions -> build-worldserver -> Run workflow
+#   4. 约 60~90 分钟后，在运行页面底部下载 artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_patches:
+        description: "应用 autoloot + 右键摧毁补丁"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout source (forever-bots)
+        shell: bash
+        run: |
+          # core.autocrlf=false：否则 Windows 上 checkout 出 CRLF，补丁（LF 上下文）会打不上
+          git -c core.autocrlf=false clone --branch forever-bots --single-branch https://github.com/Karrz1/ForeverCore.git src
+          cd src
+          git log -1 --format='%h %ci %s'
+
+      - name: Apply patches
+        if: ${{ inputs.apply_patches }}
+        shell: bash
+        run: |
+          cd src
+          shopt -s nullglob
+          patches=(../.github/patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then echo "::error::.github/patches/ 里没有 .patch 文件"; exit 1; fi
+          for p in "${patches[@]}"; do
+            echo "== apply $p"
+            git apply --verbose --whitespace=nowarn "$p"
+          done
+          echo "--- 校验改动是否落地 ---"
+          grep -n "const bool quest_only" src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+          grep -n "autoloot" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp | head -3
+          grep -n "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp | head -3
+          grep -n "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp | head -3
+
+      - name: Boost 1.84 (prebuilt, msvc-14.3)
+        shell: pwsh
+        run: |
+          curl.exe -L -o boost.exe "https://sourceforge.net/projects/boost/files/boost-binaries/1.84.0/boost_1_84_0-msvc-14.3-64.exe/download"
+          & "C:\Program Files\7-Zip\7z.exe" x boost.exe -oC:\boost -y | Out-Null
+          $root = $null
+          if (Test-Path "C:\boost\boost") { $root = "C:\boost" }
+          if (-not $root) {
+            $root = (Get-ChildItem C:\boost -Directory | Where-Object { Test-Path (Join-Path $_.FullName "boost") } | Select-Object -First 1).FullName
+          }
+          if (-not $root) { throw "boost 解压后没找到 boost/ 目录" }
+          "BOOST_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BOOST_LIB=$root\lib64-msvc-14.3" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "BOOST_ROOT=$root"
+
+      - name: MySQL 8.0 client libs
+        shell: pwsh
+        run: |
+          curl.exe -L -o mysql.zip "https://dev.mysql.com/get/Downloads/MySQL-8.0/mysql-8.0.40-winx64.zip"
+          & "C:\Program Files\7-Zip\7z.exe" x mysql.zip -oC:\mysql -y | Out-Null
+          $root = (Get-ChildItem C:\mysql -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path "$root\lib\libmysql.lib")) { throw "mysql 包里没有 libmysql.lib" }
+          "MYSQL_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "MYSQL_DIR=$root"
+
+      - name: OpenSSL 3
+        shell: pwsh
+        run: |
+          choco install openssl --no-progress -y
+          if (-not (Test-Path "C:\Program Files\OpenSSL-Win64\lib")) { throw "OpenSSL 没装到预期位置" }
+          Get-ChildItem "C:\Program Files\OpenSSL-Win64" | Select-Object -First 6
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S src -B build -G "Visual Studio 17 2022" -A x64 `
+            -DSERVERS=1 -DSCRIPTS=static -DBUILD_PLAYERBOT_V2=1 -DTOOLS=0 `
+            -DBOOST_ROOT="$env:BOOST_ROOT" `
+            -DBOOST_LIBRARYDIR="$env:BOOST_LIB" `
+            -DMYSQL_INCLUDE_DIR="$env:MYSQL_DIR\include" `
+            -DMYSQL_LIBRARY="$env:MYSQL_DIR\lib\libmysql.lib" `
+            -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL-Win64"
+
+      - name: Build worldserver
+        shell: pwsh
+        run: cmake --build build --config RelWithDebInfo --target worldserver -- /m:4
+
+      - name: Upload worldserver.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: worldserver-autoloot
+          path: build/bin/RelWithDebInfo/worldserver.exe
+          if-no-files-found: error
+          retention-days: 14
