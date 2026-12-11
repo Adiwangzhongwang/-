@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 300
 
     steps:
+      - name: Checkout this repo (patches live here)
+        uses: actions/checkout@v4
+
       - name: Checkout source (forever-bots)
         shell: bash
         run: |
@@ -50,9 +53,9 @@ jobs:
           done
           echo "--- 校验改动是否落地 ---"
           grep -n "const bool quest_only" src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
-          grep -n "autoloot" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp | head -3
-          grep -n "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp | head -3
-          grep -n "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp | head -3
+          grep -n -m 3 "autoloot" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+          grep -n -m 3 "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+          grep -n -m 3 "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
 
       - name: Boost 1.84 (prebuilt, msvc-14.3)
         shell: pwsh
