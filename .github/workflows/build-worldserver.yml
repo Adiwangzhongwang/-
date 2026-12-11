@@ -88,25 +88,38 @@ jobs:
       - name: OpenSSL 3
         shell: pwsh
         run: |
-          # 必须钉在 3.x：玩家发行包里的服务端目录自带 libcrypto-3-x64.dll / libssl-3-x64.dll
-          # （3.6.5）。不钉版本时 choco 装的是 4.x，编出来的 exe 要 libcrypto-4-x64.dll，
-          # 在发行包机器上直接报"找不到 libcrypto-4-x64.dll"起不来。3.x 系列 ABI 兼容，
-          # 用 3.6.2 头文件链接、跑在 3.6.5 的 DLL 上没有问题。
-          choco install openssl --version=3.6.2 --no-progress -y --allow-downgrade
-          # 不同版本的 choco 包装到不同目录（OpenSSL-Win64 / OpenSSL），按头文件定位
+          # 玩家发行包的服务端目录自带 libcrypto-3-x64.dll / libssl-3-x64.dll（3.6.5），
+          # 所以必须链接 3.x。windows-2022 镜像本身就预装了 OpenSSL 3.6.5，版本正好对上，
+          # 直接用它即可。不要再走 choco：choco 的 openssl 包指向 slproweb 的安装器，
+          # 那些文件经常 404（3.6.2 就是），而且默认装的是 4.x，编出来会要
+          # libcrypto-4-x64.dll，在发行包机器上起不来。
+          $candidates = @(
+            "C:\Program Files\OpenSSL-Win64",
+            "C:\Program Files\OpenSSL",
+            "C:\OpenSSL-Win64"
+          )
           $root = $null
-          foreach ($p in @("C:\Program Files\OpenSSL-Win64", "C:\Program Files\OpenSSL", "C:\OpenSSL-Win64")) {
+          foreach ($p in $candidates) {
             if (Test-Path "$p\include\openssl\ssl.h") { $root = $p; break }
           }
           if (-not $root) {
-            $d = Get-ChildItem "C:\Program Files" -Directory -Filter "OpenSSL*" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($d -and (Test-Path "$($d.FullName)\include\openssl\ssl.h")) { $root = $d.FullName }
+            foreach ($d in (Get-ChildItem "C:\Program Files" -Directory -Filter "OpenSSL*" -ErrorAction SilentlyContinue)) {
+              if (Test-Path "$($d.FullName)\include\openssl\ssl.h") { $root = $d.FullName; break }
+            }
           }
-          if (-not $root) { throw "OpenSSL 头文件没找到（include\openssl\ssl.h）" }
+          if (-not $root) { throw "镜像里没找到 OpenSSL（include\openssl\ssl.h）" }
+
+          $hdr = Get-Content "$root\include\openssl\opensslv.h" -ErrorAction SilentlyContinue
+          $major = -1
+          $m = $hdr | Select-String -Pattern '#\s*define\s+OPENSSL_VERSION_MAJOR\s+(\d+)' | Select-Object -First 1
+          if ($m) { $major = [int]$m.Matches[0].Groups[1].Value }
+          $m2 = $hdr | Select-String -Pattern '#\s*define\s+OPENSSL_VERSION_STR\s+"([^"]+)"' | Select-Object -First 1
+          $ver = if ($m2) { $m2.Matches[0].Groups[1].Value } else { "?" }
+          Write-Host "OPENSSL_ROOT=$root  version=$ver  major=$major"
+          if ($major -ne 3) { throw "OpenSSL 必须是 3.x（发行包只带 libcrypto-3-x64.dll），当前 major=$major version=$ver" }
+
           "OPENSSL_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "OPENSSL_ROOT=$root"
-          Get-ChildItem $root | Select-Object -First 8 | ForEach-Object { Write-Host $_.Name }
-          Get-ChildItem "$root\lib" -Filter "*ssl*" -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { Write-Host $_.Name }
+          Get-ChildItem "$root\lib" -Filter "*ssl*" -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host $_.Name }
 
       - name: Configure
         shell: pwsh
