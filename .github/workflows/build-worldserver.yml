@@ -57,25 +57,28 @@ jobs:
           grep -n -m 3 "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
           grep -n -m 3 "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
 
-      - name: Boost 1.84 (prebuilt, msvc-14.3)
+      - name: Boost (choco, msvc-14.3)
         shell: pwsh
         run: |
-          curl.exe -L -o boost.exe "https://sourceforge.net/projects/boost/files/boost-binaries/1.84.0/boost_1_84_0-msvc-14.3-64.exe/download"
-          & "C:\Program Files\7-Zip\7z.exe" x boost.exe -oC:\boost -y | Out-Null
+          choco install boost-msvc-14.3 --no-progress -y
           $root = $null
-          if (Test-Path "C:\boost\boost") { $root = "C:\boost" }
-          if (-not $root) {
-            $root = (Get-ChildItem C:\boost -Directory | Where-Object { Test-Path (Join-Path $_.FullName "boost") } | Select-Object -First 1).FullName
+          foreach ($base in @("C:\local", "C:\")) {
+            $d = Get-ChildItem $base -Directory -Filter "boost_*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($d -and (Test-Path (Join-Path $d.FullName "boost"))) { $root = $d.FullName; break }
           }
-          if (-not $root) { throw "boost 解压后没找到 boost/ 目录" }
+          if (-not $root) { throw "boost 安装目录没找到（C:\local 下应有 boost_1_79_0）" }
+          $lib = Get-ChildItem $root -Directory -Filter "lib64-msvc-*" | Select-Object -First 1
+          if (-not $lib) { throw "$root 下没有 lib64-msvc-* 目录" }
           "BOOST_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "BOOST_LIB=$root\lib64-msvc-14.3" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BOOST_LIB=$($lib.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "BOOST_ROOT=$root"
+          Write-Host "BOOST_LIB=$($lib.FullName)"
+          Get-ChildItem $lib.FullName -Filter "libboost_system*" | Select-Object -First 2 | ForEach-Object { Write-Host $_.Name }
 
       - name: MySQL 8.0 client libs
         shell: pwsh
         run: |
-          curl.exe -L -o mysql.zip "https://dev.mysql.com/get/Downloads/MySQL-8.0/mysql-8.0.40-winx64.zip"
+          curl.exe -L -o mysql.zip "https://cdn.mysql.com/archives/mysql-8.0/mysql-8.0.40-winx64.zip"
           & "C:\Program Files\7-Zip\7z.exe" x mysql.zip -oC:\mysql -y | Out-Null
           $root = (Get-ChildItem C:\mysql -Directory | Select-Object -First 1).FullName
           if (-not (Test-Path "$root\lib\libmysql.lib")) { throw "mysql 包里没有 libmysql.lib" }
