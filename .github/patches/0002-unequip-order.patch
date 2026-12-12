@@ -1,0 +1,105 @@
+diff --git a/src/modules/PlayerbotV2/Bot/BotAI.h b/src/modules/PlayerbotV2/Bot/BotAI.h
+index 5686a0e..ba0a6f3 100644
+--- a/src/modules/PlayerbotV2/Bot/BotAI.h
++++ b/src/modules/PlayerbotV2/Bot/BotAI.h
+@@ -2561,6 +2561,21 @@ public:
+         if (slot >= kept_worn_.size() || worn_entry == 0) return false;
+         return kept_worn_[slot].load(std::memory_order_relaxed) == worn_entry;
+     }
++    // A slot the owner emptied by hand ("unequip <slot>"): the auto-equip rules leave it
++    // alone while it stays empty, so the piece the owner just took off is not put back on the
++    // next time they look (an empty slot reads as a free upgrade to every one of them). The
++    // flag carries the entry that was there, for the log only; a slot with something worn in
++    // it is never "kept empty", so the rules resume as soon as the owner wears anything there.
++    // Set from the command thread, read on the worker: atomics, like kept_worn.
++    void keep_slot_empty(uint8 slot, uint32 entry)
++    {
++        if (slot < kept_empty_.size()) kept_empty_[slot].store(entry, std::memory_order_relaxed);
++    }
++    bool slot_kept_empty(uint8 slot, uint32 worn_entry) const
++    {
++        if (slot >= kept_empty_.size() || worn_entry != 0) return false;
++        return kept_empty_[slot].load(std::memory_order_relaxed) != 0;
++    }
+     void prune_equip_try_cache(uint32 now_ms)
+     {
+         for (auto it = equip_try_until_ms_.begin(); it != equip_try_until_ms_.end();)
+@@ -5345,6 +5360,8 @@ private:
+     std::unordered_map<uint32, uint32> equip_try_until_ms_;
+     // Worn pieces a player chose, per equipment slot (keep_worn).
+     std::array<std::atomic<uint32>, 19> kept_worn_{};
++    // Slots the owner emptied by hand (keep_slot_empty); 0 = not one of them.
++    std::array<std::atomic<uint32>, 19> kept_empty_{};
+     // Per-hub blacklist for unproductive arrivals — see kHubTriedLockoutMs.
+     std::unordered_map<uint32, uint32> tried_hub_until_ms_;
+     // A4 per-corpse loot first-seen timestamp — see loot_corpse_overdue.
+diff --git a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+index fabc699..c6b253e 100644
+--- a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+@@ -10535,6 +10535,42 @@ done_dispel:
+         Push(bot, UseItemIntent{bag, slot, target});
+         return true;
+     }
++    if (cmd == "unequip" && args.size() >= 1)
++    {
++        // Owner-driven unequip by equipment slot (the ids the gear page sends): the piece
++        // goes into a free bag slot and nothing is worn in its place. A full bag means the
++        // piece stays on and the owner is told why - dropping it on the floor would lose it.
++        uint32 const slot_id = static_cast<uint32>(args[0]);
++        if (slot_id >= EQUIPMENT_SLOT_END)
++        {
++            Push(bot, WhisperIntent{sender->GetName(), fmt::format("Unequip: {} is not an equipment slot.", slot_id)});
++            return true;
++        }
++        uint8 const slot = static_cast<uint8>(slot_id);
++        Item* const worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
++        if (!worn)
++        {
++            Push(bot, WhisperIntent{sender->GetName(), "Unequip: nothing is worn there."});
++            return true;
++        }
++        std::string const name = worn->GetTemplate()->GetName(DEFAULT_LOCALE);
++        uint32 const worn_entry = worn->GetEntry();
++        ItemPosCountVec dest;
++        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, worn, false) != EQUIP_ERR_OK || dest.empty())
++        {
++            Push(bot, WhisperIntent{sender->GetName(), "Unequip: my bags are full."});
++            return true;
++        }
++        uint16 const src = uint16(uint16(INVENTORY_SLOT_BAG_0) << 8) | slot;
++        bot->SwapItem(src, static_cast<uint16>(dest[0].pos));
++        // An empty slot reads as a free upgrade to the auto-equip rules, which would put the
++        // same piece back on within minutes. Tell them the owner emptied this one by hand.
++        if (BotAI* ai = Services::Registry().ai(bot->GetGUID().GetCounter()))
++            ai->keep_slot_empty(slot, worn_entry);
++        Push(bot, WhisperIntent{sender->GetName(), fmt::format("Unequip: {} is in my bags.", name)});
++        TC_LOG_INFO("playerbot.v2", "[owner_order] {} <- {}: unequip slot {} ({})", bot->GetName(), sender->GetName(), slot_id, name);
++        return true;
++    }
+     if (cmd == "equip" && args.size() >= 1)
+     {
+         // Owner-driven equip by entry. Looks up the item in the snapshot's
+diff --git a/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp b/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
+index 3d67e55..26f11b6 100644
+--- a/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
+@@ -897,6 +897,9 @@ bool MaintainAutoEquipUpgrades(BotSnapshotView const& s, BotAI& ai,
+         if (ai.gear_slot_held(dst, s.map_id(), cur.entry)) continue;
+         // A piece a player chose for the bot (trade or "equip <item>") stays on.
+         if (ai.worn_is_kept(dst, cur.entry)) continue;
++        // A slot the owner emptied by hand ("unequip <slot>") stays empty: nothing here is
++        // an "upgrade" over nothing, and the piece he took off is the one it would put back.
++        if (ai.slot_kept_empty(dst, cur.entry)) continue;
+         // A worn fishing pole is no weapon: any weapon replaces it.
+         uint32 const cur_entry = ::Playerbot::V2::Gear::IsFishingPole(cur.entry) ? 0u : cur.entry;
+         // Score-based upgrade test (was pure item_level). 12.0 level-scaling
+@@ -14341,6 +14344,8 @@ bool DungeonDispatch(BotSnapshotView const& s, BotAI& ai,
+                     EquippedItem const& cur_eq = eq_raw.inventory.equipped[dst];
+                     if (ai.gear_slot_held(dst, s.map_id(), cur_eq.entry)) continue;
+                     if (ai.worn_is_kept(dst, cur_eq.entry)) continue;
++                    // The owner took that piece off by hand: do not put one back on here either.
++                    if (ai.slot_kept_empty(dst, cur_eq.entry)) continue;
+                     uint32 const cur_entry = ::Playerbot::V2::Gear::IsFishingPole(cur_eq.entry) ? 0u : cur_eq.entry;   // no weapon
+                     // A shield tank's shield goes back on over a weapon in the off hand whatever the scores.
+                     if (::Playerbot::V2::Gear::ShieldGoesOnShieldTank(uint16(eq_raw.identity.spec), dst, bi.entry, cur_entry))
