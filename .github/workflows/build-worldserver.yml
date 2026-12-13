@@ -59,6 +59,7 @@ jobs:
           grep -n -m 3 "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
           grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp
           grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp
+          grep -n -m 3 "slot_kept_empty" src/modules/PlayerbotV2/Bot/BotAI.h
 
       - name: Boost (choco, msvc-14.3)
         shell: pwsh
