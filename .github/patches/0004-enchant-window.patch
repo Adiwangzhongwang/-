@@ -13,7 +13,15 @@
  
 --- a/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
 +++ b/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
-@@ -381,6 +381,13 @@
+@@ -18,6 +18,7 @@
+ #include "WorldSession.h"
+ #include <algorithm>
+ #include <cctype>
++#include <utility>
+ #include <mutex>
+ #include <string_view>
+ #include <unordered_map>
+@@ -381,6 +382,13 @@
      g_enchant_jobs[bot->GetGUID().GetCounter()] = EnchantJob{ partner, item, serial, GameTime::GetGameTimeMS() };
  }
  
@@ -27,30 +35,119 @@
  namespace {
  
  // One step of a window opened for an enchant order: the piece goes in the "will not be traded" slot (the server lets a bound or worn
-@@ -409,7 +416,22 @@
+@@ -408,26 +416,97 @@
+             partner->GetName());
          return Result::Locked;
      }
-     if (!his->GetSpell() || mine->IsAccepted())
+-    if (!his->GetSpell() || mine->IsAccepted())
+-        return Result::Locked;
+-    uint32 const spell = his->GetSpell();
+-    WorldPacket data(CMSG_ACCEPT_TRADE);
+-    data << uint32(his->GetServerStateIndex());
+-    WorldPackets::Trade::AcceptTrade accept(std::move(data));
+-    accept.Read();
+-    bot->GetSession()->HandleAcceptTradeOpcode(accept);
+-    if (!bot->GetTradeData())
++    // One line a second while the window waits: the spell the owner has put on it, whether either side has accepted, and how far
++    // apart the two stand. Enough to tell a slow owner from a lost accept.
++    static std::unordered_map<uint64, uint32> s_wait_ms;
++    auto log_wait = [&](char const* stage)
 +    {
-+        // One line a second while the window waits: the spell the owner has put on it, whether either side has accepted, and how far
-+        // apart the two stand. The core cancels a trade the moment they are more than TRADE_DISTANCE apart (Player::UpdateTradeState),
-+        // and the owner's enchant dies with the window - the "the bot closes the trade just as the enchant is about to finish" report.
-+        static std::unordered_map<uint64, uint32> s_last_ms;
 +        uint32 const now_ms = GameTime::GetGameTimeMS();
-+        uint32& last = s_last_ms[bot->GetGUID().GetCounter()];
-+        if (!last || now_ms - last >= 1000u)
-+        {
-+            last = now_ms;
-+            TC_LOG_INFO("playerbot.v2", "[enchant_wait] {} <- {}: spell={} his_accepted={} my_accepted={} item={} dist={:.1f}",
-+                bot->GetName(), partner->GetName(), his->GetSpell(), int(his->IsAccepted()), int(mine->IsAccepted()),
-+                NameOf(item->GetTemplate()), bot->GetDistance(partner));
-+        }
-         return Result::Locked;
++        uint32& last = s_wait_ms[bot->GetGUID().GetCounter()];
++        if (last && now_ms - last < 1000u)
++            return;
++        last = now_ms;
++        TC_LOG_INFO("playerbot.v2", "[enchant_wait] {} <- {}: {} spell={} his_accepted={} my_accepted={} item={} dist={:.1f}",
++            bot->GetName(), partner->GetName(), stage, his->GetSpell(), int(his->IsAccepted()), int(mine->IsAccepted()),
++            NameOf(item->GetTemplate()), bot->GetDistance(partner));
++    };
++    auto accept_trade = [&]()
++    {
++        WorldPacket data(CMSG_ACCEPT_TRADE);
++        data << uint32(his->GetServerStateIndex());
++        WorldPackets::Trade::AcceptTrade accept(std::move(data));
++        accept.Read();
++        bot->GetSession()->HandleAcceptTradeOpcode(accept);
++    };
++    // The window's TradeData is deleted the moment the trade completes, so the spell is read before any accept and the
++    // finish line never touches `his` again.
++    auto finish = [&](char const* how, uint32 spell)
+     {
+         {
+             std::lock_guard<std::mutex> lk(g_mtx);
+             g_enchant_jobs.erase(bot->GetGUID().GetCounter());
+         }
+-        TC_LOG_INFO("playerbot.v2", "[trade] bot {}: {} enchanted {} (spell {})", bot->GetName(), partner->GetName(), NameOf(item->GetTemplate()), spell);
++        s_wait_ms.erase(bot->GetGUID().GetCounter());
++        TC_LOG_INFO("playerbot.v2", "[trade] bot {}: {} enchanted {} (spell {}), {}", bot->GetName(), partner->GetName(),
++            NameOf(item->GetTemplate()), spell, how);
++    };
++
++    // Nothing on the piece yet: the owner is still choosing the spell (or his cast has not ended).
++    uint32 const spell = his->GetSpell();
++    if (!spell)
++    {
++        log_wait("no-spell");
++        return Result::Locked;
 +    }
-     uint32 const spell = his->GetSpell();
-     WorldPacket data(CMSG_ACCEPT_TRADE);
-     data << uint32(his->GetServerStateIndex());
-@@ -543,9 +565,14 @@
++
++    if (!mine->IsAccepted())
++    {
++        accept_trade();
++        if (!bot->GetTradeData())
++            finish("both accepted at once", spell);
++        else
++            TC_LOG_INFO("playerbot.v2", "[trade] bot {} accepted {}'s enchant (spell {}) on {}, waiting for him", bot->GetName(),
++                partner->GetName(), spell, NameOf(item->GetTemplate()));
++        return Result::Ok;
++    }
++
++    // The bot has accepted and the piece carries the spell: only the owner's accept is missing.
++    if (his->IsAccepted())
++        return Result::Locked;
++
++    // His accept is gone and is not coming back. The client accepts the trade the moment its cast bar ends, and Spell::cast()
++    // stores the spell at that same instant - TradeData::SetSpell clears BOTH accepts, so the accept the client already sent is
++    // wiped and the client does not send it a second time: the window then waits for a click that never comes. That is the
++    // "the bot closes the trade just as the enchant is about to finish" report. After a grace, accept for him - but only in a
++    // window where nothing can change hands: both traded sides and both purses empty, so the enchant is the whole trade.
++    {
++        bool empty = mine->GetMoney() == 0 && his->GetMoney() == 0;
++        for (uint8 i = 0; empty && i < TRADE_SLOT_TRADED_COUNT; ++i)
++            empty = !mine->GetItem(TradeSlots(i)) && !his->GetItem(TradeSlots(i));
++        if (!empty)
++        {
++            log_wait("waiting-his-accept");
++            return Result::Locked;
++        }
++
++        static std::unordered_map<uint64, std::pair<uint64, uint32>> s_grace;   // bot -> (window serial, first ms without his accept)
++        uint32 const now_ms = GameTime::GetGameTimeMS();
++        auto& rec = s_grace[bot->GetGUID().GetCounter()];
++        if (rec.first != mine->GetSerial() || !rec.second)
++            rec = { mine->GetSerial(), now_ms };
++        if (now_ms - rec.second < 2000u)
++        {
++            log_wait("waiting-his-accept");
++            return Result::Locked;
++        }
++        s_grace.erase(bot->GetGUID().GetCounter());
++
++        his->SetAccepted(true);
++        accept_trade();
++        if (!bot->GetTradeData())
++            finish("his accept was lost to the spell, accepted for him", spell);
++        return Result::Ok;
+     }
+-    else
+-        TC_LOG_INFO("playerbot.v2", "[trade] bot {} accepted {}'s enchant (spell {}) on {}, waiting for him", bot->GetName(), partner->GetName(), spell,
+-            NameOf(item->GetTemplate()));
+-    return Result::Ok;
+ }
+ 
+ } // namespace
+@@ -543,9 +622,14 @@
              auto it = g_enchant_jobs.find(bot->GetGUID().GetCounter());
              if (it != g_enchant_jobs.end())
              {
@@ -69,20 +166,11 @@
                      job = it->second;
 --- a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
 +++ b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
-@@ -5994,9 +5994,25 @@
+@@ -5994,9 +5994,16 @@
          uint32 const now_ms = GameTime::GetGameTimeMS();
          Playerbot::Trade::Seen& seen = s_trade_seen[me];
          Playerbot::Trade::Adopt(seen, mine->GetSerial(), now_ms);
 -        switch (Playerbot::Trade::NextStep(seen.begun, now_ms - seen.first_ms))
-+        // A window is a standing conversation: the bot must not walk off. The core cancels a trade the moment the two stand more
-+        // than TRADE_DISTANCE apart (Player::UpdateTradeState), and the owner's enchant dies with the window - a bot following its
-+        // own rules (a town errand, a wander, a follow that repositions) ended the trade mid-cast every time. Hold position while
-+        // the window is up, refreshed here each tick with a short life so the bot walks again once it closes; never in combat, where
-+        // standing still is a death sentence.
-+        if (!p_->IsInCombat())
-+            if (BotAI* ai = Services::Registry().ai(me))
-+                if (!ai->is_manual_mode(now_ms))
-+                    ai->enter_manual(BotAI::OwnerCommand::Stay, ObjectGuid::Empty, now_ms, 5000u);
 +        Playerbot::Trade::Step step = Playerbot::Trade::NextStep(seen.begun, now_ms - seen.first_ms);
 +        // An enchant window is not an idle one: the owner may take a while over the spell, and closing it under his cast is exactly
 +        // the failure this order used to have. Give it the order's own ten minutes instead.
