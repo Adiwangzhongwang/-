@@ -1,0 +1,35 @@
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index 2bdac33..e31383c 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -3873,6 +3873,30 @@ void Spell::_cast(bool skipCheck)
+             }
+         }
+ 
++        // Some Classic clients aim an enchant at the piece sitting in the trade window by the piece's own guid, or
++        // by nothing at all: the "trade item" sentinel never arrives, so the block above never runs, the cast bar
++        // still finishes, the enchant effect finds no item and the spell is silently lost - the trade then waits
++        // for a spell that was never set. With a trade open, a piece in the will-not-be-traded slot and no usable
++        // item target, that piece is the only thing this cast can mean, so record it the way the block above does.
++        if (!m_targets.GetItemTarget() && m_spellInfo->HasEffect(SPELL_EFFECT_ENCHANT_ITEM) && m_caster->GetTypeId() == TYPEID_PLAYER)
++        {
++            Player* caster = m_caster->ToPlayer();
++            if (TradeData* my_trade = caster->GetTradeData())
++            {
++                if (Item* piece = my_trade->GetTraderData()->GetItem(TRADE_SLOT_NONTRADED))
++                {
++                    TC_LOG_INFO("playerbot.v2", "[enchant_cast] {} spell {} arrived with no item target (mask 0x{:x}, item guid {}); taking {} from the trade's not-traded slot",
++                        caster->GetName(), m_spellInfo->Id, uint32(m_targets.GetTargetMask()), m_targets.GetItemTargetGUID().GetCounter(), piece->GetEntry());
++                    if (!my_trade->IsInAcceptProcess())
++                    {
++                        my_trade->SetSpell(m_spellInfo->Id, m_CastItem);
++                        cleanupSpell(SPELL_FAILED_DONT_REPORT);
++                        return;
++                    }
++                }
++            }
++        }
++
+         // check diminishing returns (again, only after finish cast bar, tested on retail)
+         if (Unit* target = m_targets.GetUnitTarget())
+         {
