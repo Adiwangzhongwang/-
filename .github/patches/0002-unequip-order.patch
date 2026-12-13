@@ -1,8 +1,6 @@
-diff --git a/src/modules/PlayerbotV2/Bot/BotAI.h b/src/modules/PlayerbotV2/Bot/BotAI.h
-index 5686a0e..ba0a6f3 100644
 --- a/src/modules/PlayerbotV2/Bot/BotAI.h
 +++ b/src/modules/PlayerbotV2/Bot/BotAI.h
-@@ -2561,6 +2561,21 @@ public:
+@@ -2620,6 +2620,21 @@
          if (slot >= kept_worn_.size() || worn_entry == 0) return false;
          return kept_worn_[slot].load(std::memory_order_relaxed) == worn_entry;
      }
@@ -24,7 +22,7 @@ index 5686a0e..ba0a6f3 100644
      void prune_equip_try_cache(uint32 now_ms)
      {
          for (auto it = equip_try_until_ms_.begin(); it != equip_try_until_ms_.end();)
-@@ -5345,6 +5360,8 @@ private:
+@@ -5512,6 +5527,8 @@
      std::unordered_map<uint32, uint32> equip_try_until_ms_;
      // Worn pieces a player chose, per equipment slot (keep_worn).
      std::array<std::atomic<uint32>, 19> kept_worn_{};
@@ -33,11 +31,9 @@ index 5686a0e..ba0a6f3 100644
      // Per-hub blacklist for unproductive arrivals — see kHubTriedLockoutMs.
      std::unordered_map<uint32, uint32> tried_hub_until_ms_;
      // A4 per-corpse loot first-seen timestamp — see loot_corpse_overdue.
-diff --git a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
-index fabc699..c6b253e 100644
 --- a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
 +++ b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
-@@ -10535,6 +10535,42 @@ done_dispel:
+@@ -10552,6 +10552,42 @@
          Push(bot, UseItemIntent{bag, slot, target});
          return true;
      }
@@ -80,11 +76,9 @@ index fabc699..c6b253e 100644
      if (cmd == "equip" && args.size() >= 1)
      {
          // Owner-driven equip by entry. Looks up the item in the snapshot's
-diff --git a/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp b/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
-index 3d67e55..26f11b6 100644
 --- a/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
 +++ b/src/modules/PlayerbotV2/Bot/States/State_Idle.cpp
-@@ -897,6 +897,9 @@ bool MaintainAutoEquipUpgrades(BotSnapshotView const& s, BotAI& ai,
+@@ -912,6 +912,9 @@
          if (ai.gear_slot_held(dst, s.map_id(), cur.entry)) continue;
          // A piece a player chose for the bot (trade or "equip <item>") stays on.
          if (ai.worn_is_kept(dst, cur.entry)) continue;
@@ -93,13 +87,13 @@ index 3d67e55..26f11b6 100644
 +        if (ai.slot_kept_empty(dst, cur.entry)) continue;
          // A worn fishing pole is no weapon: any weapon replaces it.
          uint32 const cur_entry = ::Playerbot::V2::Gear::IsFishingPole(cur.entry) ? 0u : cur.entry;
-         // Score-based upgrade test (was pure item_level). 12.0 level-scaling
-@@ -14341,6 +14344,8 @@ bool DungeonDispatch(BotSnapshotView const& s, BotAI& ai,
+         // A player's own alt wears what its player put on it: a piece from its bags only fills an empty slot. The bags' own blues
+@@ -14583,6 +14586,8 @@
                      EquippedItem const& cur_eq = eq_raw.inventory.equipped[dst];
                      if (ai.gear_slot_held(dst, s.map_id(), cur_eq.entry)) continue;
                      if (ai.worn_is_kept(dst, cur_eq.entry)) continue;
 +                    // The owner took that piece off by hand: do not put one back on here either.
 +                    if (ai.slot_kept_empty(dst, cur_eq.entry)) continue;
                      uint32 const cur_entry = ::Playerbot::V2::Gear::IsFishingPole(cur_eq.entry) ? 0u : cur_eq.entry;   // no weapon
-                     // A shield tank's shield goes back on over a weapon in the off hand whatever the scores.
-                     if (::Playerbot::V2::Gear::ShieldGoesOnShieldTank(uint16(eq_raw.identity.spec), dst, bi.entry, cur_entry))
+                     // A player's own alt wears what its player put on it: a piece from its bags only fills an empty slot. The bags' own blues
+                     // went on over the one-hander and shield its player gave it (Discord 12-10, omegaxiss / vempire_ghost).
