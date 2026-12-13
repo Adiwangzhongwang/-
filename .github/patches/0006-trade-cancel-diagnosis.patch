@@ -1,0 +1,88 @@
+diff --git a/src/server/game/Entities/Player/Player.cpp b/src/server/game/Entities/Player/Player.cpp
+index 6915a82..9dfb029 100644
+--- a/src/server/game/Entities/Player/Player.cpp
++++ b/src/server/game/Entities/Player/Player.cpp
+@@ -14739,6 +14739,9 @@ void Player::TradeCancel(bool sendback, TradeStatus status /*= TRADE_STATUS_CANC
+     {
+         Player* trader = m_trade->GetTrader();
+ 
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] TradeCancel on {} (sendback {} status {}), partner {}", GetName(), int(sendback),
++            uint32(status), trader->GetName());
++
+         if (sendback)
+             GetSession()->SendCancelTrade(status);
+ 
+@@ -14767,6 +14770,7 @@ void Player::UpdateTradeState()
+     if (!trader->m_trade || trader->m_trade->GetTrader() != this)
+     {
+         // the partner is no longer in this trade, only our side is left
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {}: partner {} lost its trade data, cancelling our side", GetName(), trader->GetName());
+         GetSession()->SendCancelTrade(TRADE_STATUS_CANCELLED);
+         delete m_trade;
+         m_trade = nullptr;
+@@ -14774,9 +14778,15 @@ void Player::UpdateTradeState()
+     }
+ 
+     if (!trader->IsInWorld())
++    {
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {}: partner {} left the world", GetName(), trader->GetName());
+         TradeCancel(true);
++    }
+     else if (!IsWithinDistInMap(trader, TRADE_DISTANCE, false))
++    {
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {}: partner {} is too far ({} y)", GetName(), trader->GetName(), GetDistance(trader));
+         TradeCancel(true, TRADE_STATUS_TOO_FAR_AWAY);
++    }
+ }
+ 
+ void Player::InitiateTrade(Player* trader)
+diff --git a/src/server/game/Handlers/TradeHandler.cpp b/src/server/game/Handlers/TradeHandler.cpp
+index 2edc06b..493b757 100644
+--- a/src/server/game/Handlers/TradeHandler.cpp
++++ b/src/server/game/Handlers/TradeHandler.cpp
+@@ -261,6 +261,10 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPackets::Trade::AcceptTrade& acc
+     Item* myItems[TRADE_SLOT_TRADED_COUNT]  = { };
+     Item* hisItems[TRADE_SLOT_TRADED_COUNT] = { };
+ 
++    TC_LOG_INFO("playerbot.v2", "[trade_dbg] {} accepts window {}: mine_accepted {} his_accepted {} my_spell {} his_spell {}",
++        _player->GetName(), my_trade->GetSerial(), int(my_trade->IsAccepted()), int(his_trade->IsAccepted()),
++        my_trade->GetSpell(), his_trade->GetSpell());
++
+     // set before checks for propertly undo at problems (it already set in to client)
+     my_trade->SetAccepted(true);
+ 
+@@ -609,7 +613,10 @@ void WorldSession::HandleCancelTradeOpcode(WorldPackets::Trade::CancelTrade& /*c
+ {
+     // sent also after LOGOUT COMPLETE
+     if (_player)                                             // needed because STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT
++    {
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {} client sent CMSG_CANCEL_TRADE", _player->GetName());
+         _player->TradeCancel(true);
++    }
+ }
+ 
+ void WorldSession::HandleInitiateTradeOpcode(WorldPackets::Trade::InitiateTrade& initiateTrade)
+@@ -756,6 +763,9 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
+     if (!my_trade)
+         return;
+ 
++    TC_LOG_INFO("playerbot.v2", "[trade_dbg] {} asked to set trade slot {} from pack {} slot {}",
++        _player->GetName(), uint32(setTradeItem.TradeSlot), uint32(setTradeItem.PackSlot), uint32(setTradeItem.ItemSlotInPack));
++
+     WorldPackets::Trade::TradeStatus info;
+     // invalid slot number
+     if (setTradeItem.TradeSlot >= TRADE_SLOT_COUNT)
+@@ -769,6 +779,13 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
+     Item* item = _player->GetItemByPos(setTradeItem.PackSlot, setTradeItem.ItemSlotInPack);
+     if (!item || (setTradeItem.TradeSlot != TRADE_SLOT_NONTRADED && !item->CanBeTraded(false, true)))
+     {
++        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {} set trade slot {} refused (item {} tradable {}) -> CANCELLED",
++            _player->GetName(), uint32(setTradeItem.TradeSlot), item ? item->GetEntry() : 0, item ? int(item->CanBeTraded(false, true)) : -1);
++        // The will-not-be-traded slot holds the other side's piece: it is not in our bags, so GetItemByPos cannot find it and
++        // the check above reads as a cheat. A Classic client re-sends that slot when an enchant is started on it, and taking
++        // the whole window down over a slot nothing was going to move is what made the enchant die at the cast bar.
++        if (setTradeItem.TradeSlot == TRADE_SLOT_NONTRADED && !item)
++            return;
+         info.Status = TRADE_STATUS_CANCELLED;
+         SendTradeStatus(info);
+         return;
