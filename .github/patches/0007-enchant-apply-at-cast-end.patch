@@ -1,0 +1,43 @@
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index 2bdac33..e8ae96e 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -3864,10 +3864,34 @@ void Spell::_cast(bool skipCheck)
+                 {
+                     if (!my_trade->IsInAcceptProcess())
+                     {
+-                        // Spell will be cast after completing the trade. Silently ignore at this place
+-                        my_trade->SetSpell(m_spellInfo->Id, m_CastItem);
+-                        cleanupSpell(SPELL_FAILED_DONT_REPORT);
+-                        return;
++                        // A window holding nothing but the piece in the will-not-be-traded slot exists for this enchant
++                        // alone: nothing can change hands, so there is nothing to wait for. The Classic client sends
++                        // CMSG_CANCEL_TRADE the instant the cast bar ends, which deletes the trade data and with it the
++                        // spell recorded here - and the enchant was lost every single time. Apply it now instead;
++                        // EffectEnchantItemPerm already handles a piece whose owner is not the caster.
++                        bool only_piece = false;
++                        if (TradeData* his_trade = my_trade->GetTraderData())
++                        {
++                            if (his_trade->GetItem(TRADE_SLOT_NONTRADED) && !my_trade->GetMoney() && !his_trade->GetMoney())
++                            {
++                                only_piece = true;
++                                for (uint8 i = 0; only_piece && i < TRADE_SLOT_TRADED_COUNT; ++i)
++                                    if (my_trade->GetItem(TradeSlots(i)) || his_trade->GetItem(TradeSlots(i)))
++                                        only_piece = false;
++                            }
++                        }
++                        if (only_piece && m_targets.GetItemTarget())
++                        {
++                            TC_LOG_INFO("playerbot.v2", "[enchant_cast] {} spell {} applied at once to {}: the trade window holds nothing else",
++                                m_caster->GetName(), m_spellInfo->Id, m_targets.GetItemTarget()->GetEntry());
++                        }
++                        else
++                        {
++                            // Spell will be cast after completing the trade. Silently ignore at this place
++                            my_trade->SetSpell(m_spellInfo->Id, m_CastItem);
++                            cleanupSpell(SPELL_FAILED_DONT_REPORT);
++                            return;
++                        }
+                     }
+                 }
+             }
