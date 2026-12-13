@@ -1,0 +1,98 @@
+--- a/src/modules/PlayerbotV2/Api/BotTradeShop.h
++++ b/src/modules/PlayerbotV2/Api/BotTradeShop.h
+@@ -73,6 +73,10 @@
+ // when that window closes or after ten minutes; one per bot.
+ void StoreEnchantJob(Player const* bot, ObjectGuid partner, ObjectGuid item, uint64 serial);
+ 
++// True while that order is still waiting for the owner's enchant (the job above, unexpired). API::trade_with keeps such a window
++// past the plain idle deadline: a slow owner must not lose the window he is casting into.
++bool HasEnchantJob(Player const* bot);
++
+ // "1) Linen Cloth x20 - 40s" lines packed into whisper-sized chunks.
+ std::vector<std::string> Describe(std::vector<Offer> const& list);
+ 
+--- a/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
++++ b/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
+@@ -381,6 +381,13 @@
+     g_enchant_jobs[bot->GetGUID().GetCounter()] = EnchantJob{ partner, item, serial, GameTime::GetGameTimeMS() };
+ }
+ 
++bool HasEnchantJob(Player const* bot)
++{
++    std::lock_guard<std::mutex> lk(g_mtx);
++    auto it = g_enchant_jobs.find(bot->GetGUID().GetCounter());
++    return it != g_enchant_jobs.end() && GameTime::GetGameTimeMS() - it->second.stamp_ms <= kShelfLifeMs;
++}
++
+ namespace {
+ 
+ // One step of a window opened for an enchant order: the piece goes in the "will not be traded" slot (the server lets a bound or worn
+@@ -409,7 +416,22 @@
+         return Result::Locked;
+     }
+     if (!his->GetSpell() || mine->IsAccepted())
++    {
++        // One line a second while the window waits: the spell the owner has put on it, whether either side has accepted, and how far
++        // apart the two stand. The core cancels a trade the moment they are more than TRADE_DISTANCE apart (Player::UpdateTradeState),
++        // and the owner's enchant dies with the window - the "the bot closes the trade just as the enchant is about to finish" report.
++        static std::unordered_map<uint64, uint32> s_last_ms;
++        uint32 const now_ms = GameTime::GetGameTimeMS();
++        uint32& last = s_last_ms[bot->GetGUID().GetCounter()];
++        if (!last || now_ms - last >= 1000u)
++        {
++            last = now_ms;
++            TC_LOG_INFO("playerbot.v2", "[enchant_wait] {} <- {}: spell={} his_accepted={} my_accepted={} item={} dist={:.1f}",
++                bot->GetName(), partner->GetName(), his->GetSpell(), int(his->IsAccepted()), int(mine->IsAccepted()),
++                NameOf(item->GetTemplate()), bot->GetDistance(partner));
++        }
+         return Result::Locked;
++    }
+     uint32 const spell = his->GetSpell();
+     WorldPacket data(CMSG_ACCEPT_TRADE);
+     data << uint32(his->GetServerStateIndex());
+@@ -543,9 +565,14 @@
+             auto it = g_enchant_jobs.find(bot->GetGUID().GetCounter());
+             if (it != g_enchant_jobs.end())
+             {
+-                if (GameTime::GetGameTimeMS() - it->second.stamp_ms > kShelfLifeMs || it->second.serial != mine->GetSerial() ||
+-                    it->second.partner != partner->GetGUID())
++                uint32 const age = GameTime::GetGameTimeMS() - it->second.stamp_ms;
++                if (age > kShelfLifeMs || it->second.serial != mine->GetSerial() || it->second.partner != partner->GetGUID())
++                {
++                    TC_LOG_INFO("playerbot.v2", "[enchant_end] {}: order dropped after {} ms ({}), window {} vs {}, partner {}",
++                        bot->GetName(), age, age > kShelfLifeMs ? "expired" : "mismatch", it->second.serial, mine->GetSerial(),
++                        it->second.partner == partner->GetGUID() ? "same" : "other");
+                     g_enchant_jobs.erase(it);
++                }
+                 else
+                 {
+                     job = it->second;
+--- a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
++++ b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+@@ -5994,9 +5994,25 @@
+         uint32 const now_ms = GameTime::GetGameTimeMS();
+         Playerbot::Trade::Seen& seen = s_trade_seen[me];
+         Playerbot::Trade::Adopt(seen, mine->GetSerial(), now_ms);
+-        switch (Playerbot::Trade::NextStep(seen.begun, now_ms - seen.first_ms))
++        // A window is a standing conversation: the bot must not walk off. The core cancels a trade the moment the two stand more
++        // than TRADE_DISTANCE apart (Player::UpdateTradeState), and the owner's enchant dies with the window - a bot following its
++        // own rules (a town errand, a wander, a follow that repositions) ended the trade mid-cast every time. Hold position while
++        // the window is up, refreshed here each tick with a short life so the bot walks again once it closes; never in combat, where
++        // standing still is a death sentence.
++        if (!p_->IsInCombat())
++            if (BotAI* ai = Services::Registry().ai(me))
++                if (!ai->is_manual_mode(now_ms))
++                    ai->enter_manual(BotAI::OwnerCommand::Stay, ObjectGuid::Empty, now_ms, 5000u);
++        Playerbot::Trade::Step step = Playerbot::Trade::NextStep(seen.begun, now_ms - seen.first_ms);
++        // An enchant window is not an idle one: the owner may take a while over the spell, and closing it under his cast is exactly
++        // the failure this order used to have. Give it the order's own ten minutes instead.
++        if (step == Playerbot::Trade::Step::Cancel && Playerbot::TradeShop::HasEnchantJob(p_))
++            step = Playerbot::Trade::Step::Wait;
++        switch (step)
+         {
+             case Playerbot::Trade::Step::Cancel:
++                TC_LOG_INFO("playerbot.v2", "[trade] bot {}: window {} with {} closed as idle ({} ms)", p_->GetName(), seen.serial,
++                    trader->GetName(), now_ms - seen.first_ms);
+                 s_trade_seen.erase(me);
+                 p_->TradeCancel(true);
+                 return Result::ServerRefused;
