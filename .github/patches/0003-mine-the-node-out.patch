@@ -1,0 +1,47 @@
+--- a/src/modules/PlayerbotV2/Bot/BotSnapshot.h
++++ b/src/modules/PlayerbotV2/Bot/BotSnapshot.h
+@@ -1667,6 +1667,10 @@
+     uint16     gather_skill  = 0;
+     uint16     gather_req    = 0;
+     bool       gather_ready  = false;
++    // Taps already taken from this vein (GameObject::m_goValue.Chest.Opens): Classic 1.60 mines a vein several times before it is
++    // gone (copper vein: 2-4), and the server reopens it with fresh loot after every tap. The gather rule keys its retry on this,
++    // so the tap after a taken loot is a fresh attempt instead of one the 5-minute lockout swallows.
++    uint16     gather_opens  = 0;
+     // DOOR (type 0) only, and only such a door is in the list: shut (GO_READY) and one a player opens by hand. Its lock has an Open,
+     // Quick Open or Open Kneeling case that asks for no skill and no item, and it is not locked, unselectable or held by a condition
+     // (the Deadmines Heavy Doors 17153 and 17154, lock 86). A door that a boss, a lever or a script opens is not one.
+--- a/src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp
+@@ -8367,6 +8367,10 @@
+                         n.gather_skill = uint16(sk);
+                         n.gather_req   = lock->Skill[li];
+                         n.gather_ready = go->isSpawned() && go->getLootState() == GO_READY;
++                        // How many taps this vein has already given (2-4 in total on a copper vein): the gather rule re-uses
++                        // the node until the server stops reopening it.
++                        if (GameObjectValue const* go_value = go->GetGOValue())
++                            n.gather_opens = uint16(go_value->Chest.Opens > 0xFFFFu ? 0xFFFFu : go_value->Chest.Opens);
+                         break;
+                     }
+             // Pre-resolve teleport destination for SPELLCASTER GOs.
+--- a/src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp
+@@ -198,11 +198,16 @@
+         if (!Gatherable(s, obj)) continue;
+         const float dx = obj.x - bx, dy = obj.y - by, dz = obj.z - bz;
+         if (dx*dx + dy*dy + dz*dz > kInt2) continue;
++        // A vein is not spent after one tap: Classic 1.60 mines a copper vein 2-4 times and the server keeps it closed and ready
++        // with fresh loot after every tap (GameObject::TryReopenChest), so the retry key carries the tap count as well. The tap
++        // after a taken loot is then a new attempt - the bot mines the node out - while a refused cast on the same tap still
++        // waits out the lockout instead of being re-emitted every tick.
+         const uint64 node_low = obj.guid.GetCounter();
+-        if (ai.action_recently_tried(BotAI::ActionKind::Gather, node_low, now_ms))
++        const uint64 node_key = node_low | (uint64(obj.gather_opens) << 40);
++        if (ai.action_recently_tried(BotAI::ActionKind::Gather, node_key, now_ms))
+             continue;
+         emit.emit(UseObjectIntent{obj.guid});
+-        ai.note_action_retry(BotAI::ActionKind::Gather, node_low, now_ms);
++        ai.note_action_retry(BotAI::ActionKind::Gather, node_key, now_ms);
+         // A companion stands still for the 3 s cast and the loot: the follow waits (ingroup:follow_recall honours the lease).
+         if (s.is_led_by_player())
+             ai.grant_detour(now_ms);
