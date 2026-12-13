@@ -5,6 +5,7 @@ name: build-worldserver
 # 带两个服务端改动（补丁见 .github/patches/）：
 #   1. autoloot on|off  —— 机器人自动拾取开关（持久化，重登保留）
 #   2. /fb 面板右键出售不可出售物品时，直接摧毁（任务物品/钥匙除外）
+#   3. 采矿/采药把矿点采完（每开一次宝箱算一次，而不是每个矿点只采一次）
 #
 # 用法：
 #   1. 新建一个 public 空仓库（Actions 免费、不限分钟）
@@ -56,6 +57,8 @@ jobs:
           grep -n -m 3 "autoloot" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
           grep -n -m 3 "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
           grep -n -m 3 "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+          grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp
+          grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp
 
       - name: Boost (choco, msvc-14.3)
         shell: pwsh
