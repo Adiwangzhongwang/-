@@ -1,0 +1,94 @@
+diff --git a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+index fb7cbcc..34ca634 100644
+--- a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+@@ -3359,6 +3359,66 @@ static Item* FindEnchantPiece(Player* bot, std::string const& arg)
+     return nullptr;
+ }
+ 
++// "useitem <entry>" for an item that puts a temporary enchant on a weapon (a sharpening stone, a weightstone, a wizard
++// oil, a poison): on a real client the player right-clicks the stone and then clicks the weapon it goes on. The order
++// carries only the stone's entry and the bot's own target, so the on-use spell got no item target and died on CheckCast
++// with SPELL_FAILED_ITEM_NOT_FOUND - the click did nothing. Aim it at the equipped weapon the spell fits; if none of the
++// equipped weapons fits, tell the owner instead of doing nothing.
++static bool OrderUseWeaponBuff(Player* sender, Player* bot, uint32 entry)
++{
++    Item* item = bot->GetItemByEntry(entry);
++    if (!item || !item->GetTemplate())
++        return false;
++    uint32 useSpellId = 0;
++    for (ItemEffectEntry const* eff : item->GetEffects())
++        if (eff->TriggerType == ITEM_SPELLTRIGGER_ON_USE && eff->SpellID > 0)
++        {
++            useSpellId = uint32(eff->SpellID);
++            break;
++        }
++    if (!useSpellId)
++        return false;
++    SpellInfo const* info = sSpellMgr->GetSpellInfo(useSpellId, DIFFICULTY_NONE);
++    if (!info || !(info->HasEffect(SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY) || info->HasEffect(SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY_2)))
++        return false;
++
++    std::vector<uint8> slots;
++    if (info->HasAttribute(SPELL_ATTR3_REQUIRES_MAIN_HAND_WEAPON))
++        slots.push_back(EQUIPMENT_SLOT_MAINHAND);
++    else if (info->HasAttribute(SPELL_ATTR3_REQUIRES_OFF_HAND_WEAPON))
++        slots.push_back(EQUIPMENT_SLOT_OFFHAND);
++    else
++    {
++        slots.push_back(EQUIPMENT_SLOT_MAINHAND);
++        slots.push_back(EQUIPMENT_SLOT_OFFHAND);
++        slots.push_back(EQUIPMENT_SLOT_RANGED);
++    }
++
++    bool anyWeapon = false;
++    for (uint8 slot : slots)
++    {
++        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
++        if (!weapon)
++            continue;
++        anyWeapon = true;
++        if (weapon->IsBroken() || !weapon->IsFitToSpellRequirements(info))
++            continue;
++        Push(bot, UseItemByEntryIntent{entry, weapon->GetGUID()});
++        TC_LOG_INFO("playerbot.v2", "[weapon_buff] {} <- {}: item {} (spell {}) on {} in slot {} (item {})",
++            bot->GetName(), sender->GetName(), entry, useSpellId, weapon->GetEntry(), uint32(slot), weapon->GetGUID().GetCounter());
++        return true;
++    }
++
++    std::string const name = item->GetTemplate()->GetDefaultLocaleName();
++    std::string const msg = anyWeapon
++        ? fmt::format("I can't use {} on my weapon: none of my equipped weapons can take it.", name)
++        : fmt::format("I can't use {}: I have no weapon equipped.", name);
++    Push(bot, WhisperIntent{sender->GetName(), msg});
++    TC_LOG_INFO("playerbot.v2", "[weapon_buff] {} <- {}: item {} (spell {}) refused: {}",
++        bot->GetName(), sender->GetName(), entry, useSpellId, anyWeapon ? "no equipped weapon fits" : "no weapon equipped");
++    return true;
++}
++
+ // "enchant <item link, name or slot>": the owner puts an enchant on one of the bot's pieces, worn or in its bags. The bot opens a
+ // trade with him, puts the piece in the "will not be traded" slot and accepts once his enchant is on it (TradeShop::StoreEnchantJob,
+ // TradeShop::Step); nothing changes hands. Its owner only: anyone else could not even see what the window is for.
+@@ -10522,6 +10582,8 @@ done_dispel:
+         // self if none. Useful to manually fire a healthstone, potion,
+         // or quest item that auto-rules don't pick up.
+         const uint32 entry = static_cast<uint32>(args[0]);
++        if (OrderUseWeaponBuff(sender, bot, entry))
++            return true;
+         ObjectGuid target = sender->GetTarget();
+         if (target.IsEmpty()) target = bot->GetGUID();
+         Push(bot, UseItemByEntryIntent{entry, target});
+diff --git a/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp b/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
+index 43a5093..8061ae2 100644
+--- a/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
++++ b/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
+@@ -362,6 +362,9 @@ std::vector<Catalog::Entry> const& SimplifiedChineseEntries()
+         { "Quest: abandoning {}.", "任务：放弃{}。" },
+         { "Promote: select a player in our group first.", "提升：先选中我们队伍里的一名玩家。" },
+         { "Kick: select a player in our group first.", "踢出：先选中我们队伍里的一名玩家。" },
++        // ---- weapon buff items (useitem: sharpening stones, weightstones, wizard oils)
++        { "I can't use {} on my weapon: none of my equipped weapons can take it.", "我没法把{}用在武器上：身上装备的武器都不适用。" },
++        { "I can't use {}: I have no weapon equipped.", "我没法使用{}：我没有装备武器。" },
+         // ---- quests (QuestOrders)
+         { "I have no quests in my log.", "我的任务日志里没有任务。" },
+         { "Quests: {#} ({#} done, {#} open)", "任务：{}（完成{}，进行中{}）" },
