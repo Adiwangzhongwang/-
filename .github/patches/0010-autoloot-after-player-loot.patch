@@ -1,0 +1,105 @@
+--- a/src/server/game/Loot/Loot.h
++++ b/src/server/game/Loot/Loot.h
+@@ -323,6 +323,10 @@
+     void SetDungeonEncounterId(uint32 dungeonEncounterId) { _dungeonEncounterId = dungeonEncounterId; }
+ 
+     bool isLooted() const { return gold == 0 && unlootedCount == 0; }
++    // True once a real player (not a bot) has opened this loot view: the player has had his pick, the leftovers are the bots'.
++    bool WasOpenedByHuman() const { return _openedByHuman; }
++    // True while a real player still has this loot view open (his window is up: the leftovers are not the bots' yet).
++    bool IsHumanLooting() const;
+     // isLooted, but money and shares that only bot players (WorldSession::IsBot) may take are not counted: a player's skinning is not
+     // held up by a party bot's quest drop or a world bot's kill that the bot never loots. Without a bot module this is isLooted.
+     bool IsLootedExceptBotShares() const;
+@@ -377,6 +381,7 @@
+     ObjectGuid _lootMaster;
+     GuidUnorderedSet _allowedLooters;
+     bool _wasOpened;                                                // true if at least one player received the loot content
++    bool _openedByHuman;                                            // true once a non-bot player opened the loot view
+     bool _changed;
+     uint32 _dungeonEncounterId;
+ };
+--- a/src/server/game/Loot/Loot.cpp
++++ b/src/server/game/Loot/Loot.cpp
+@@ -791,7 +791,7 @@
+ Loot::Loot(Map* map, ObjectGuid owner, LootType type, Group const* group) : gold(0), unlootedCount(0), loot_type(type),
+     _guid(map ? ObjectGuid::Create<HighGuid::LootObject>(map->GetId(), 0, map->GenerateLowGuid<HighGuid::LootObject>()) : ObjectGuid::Empty),
+     _owner(owner), _itemContext(ItemContext::NONE), _lootMethod(group ? group->GetLootMethod() : FREE_FOR_ALL),
+-    _lootMaster(group ? group->GetMasterLooterGuid() : ObjectGuid::Empty), _wasOpened(false), _changed(false), _dungeonEncounterId(0)
++    _lootMaster(group ? group->GetMasterLooterGuid() : ObjectGuid::Empty), _wasOpened(false), _openedByHuman(false), _changed(false), _dungeonEncounterId(0)
+ {
+     std::scoped_lock lock(LiveLootLock());
+     LiveLoots().insert(this);
+@@ -909,9 +909,20 @@
+     TC_LOG_INFO("playerbot.v2", "[loot_given] source={} item=[{}] to={} how={}", LootSourceLabel(map, _owner), LootItemLabel(item), receiver, how);
+ }
+ 
++bool Loot::IsHumanLooting() const
++{
++    for (ObjectGuid const& guid : PlayersLooting)
++        if (Player const* player = ObjectAccessor::FindConnectedPlayer(guid))
++            if (player->GetSession() && !player->GetSession()->IsBot())
++                return true;
++    return false;
++}
++
+ void Loot::OnLootOpened(Map* map, Player* looter)
+ {
+     AddLooter(looter->GetGUID());
++    if (looter->GetSession() && !looter->GetSession()->IsBot())
++        _openedByHuman = true;
+     if (!_wasOpened)
+     {
+         _wasOpened = true;
+--- a/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+@@ -72,6 +72,30 @@
+     return APPRENTICE_SKINNING;
+ }
+ 
++// "autoloot on" with a human leader: true while the corpse is still the player's to open (he can loot it and has not opened it
++// yet). The bot only goes to the corpses the player has already looted; a corpse the player cannot open at all (personal loot, or he
++// was out of reward range at the kill) never waits for him.
++bool WaitsForPlayerLoot(Player const* bot, Loot const* loot)
++{
++    if (!loot)
++        return false;
++    // The player has opened the corpse and closed his window: the leftovers are the bots'.
++    if (loot->WasOpenedByHuman() && !loot->IsHumanLooting())
++        return false;
++    Group const* group = bot->GetGroup();
++    if (!group)
++        return false;
++    for (GroupReference const& ref : group->GetMembers())
++    {
++        Player const* member = ref.GetSource();
++        if (!member || member == bot || !member->GetSession() || member->GetSession()->IsBot() || !member->IsInWorld())
++            continue;
++        if (loot->HasAllowedLooter(member->GetGUID()))
++            return true;
++    }
++    return false;
++}
++
+ // Some quest drop on this corpse is the bot's to take.
+ bool HasPendingQuestLoot(Player* p, Creature* c)
+ {
+@@ -160,6 +184,18 @@
+             {
+                 Creature* c = ObjectAccessor::GetCreature(*p, q.front());
+                 if (!c || !c->IsInWorld()) { q.pop_front(); continue; }
++                // "autoloot on" with a human leader: a corpse the player has not opened yet waits in the queue; only what the
++                // player has already looted is the bot's to take.
++                if (!quest_only && led && WaitsForPlayerLoot(p, c->GetLootForPlayer(p)))
++                {
++                    if (rotate_sentinel == c->GetGUID())
++                        return;
++                    if (rotate_sentinel.IsEmpty())
++                        rotate_sentinel = c->GetGUID();
++                    q.push_back(q.front());
++                    q.pop_front();
++                    continue;
++                }
+                 // Led by a player: a corpse with nothing of the bot's quest on it is the player's, never walked to.
+                 if (quest_only && !HasPendingQuestLoot(p, c) && !(skin_for_player && SkinnableForBot(p, c)))
+                 {
