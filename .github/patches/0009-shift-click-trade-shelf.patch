@@ -1,0 +1,216 @@
+diff --git a/src/modules/PlayerbotV2/Bot/BotBridge.cpp b/src/modules/PlayerbotV2/Bot/BotBridge.cpp
+index c1892d5..b8c46e3 100644
+--- a/src/modules/PlayerbotV2/Bot/BotBridge.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotBridge.cpp
+@@ -38,6 +38,7 @@
+ #include "GridNotifiersImpl.h"
+ #include "Group.h"
+ #include "Item.h"
++#include "ItemTemplate.h"
+ #include "Log.h"
+ #include "Map.h"
+ #include "ObjectAccessor.h"
+@@ -1085,6 +1086,36 @@ std::string FindPlace(Player* bot, std::string const& place, float radius, Posit
+     return {};
+ }
+ 
++// A trade request from a click names the bag item by its entry ("trade me 1234"), which the client knows even when it has
++// never cached the item's name. True only when the whole request is one entry (or "item:<id>"), never for words.
++bool ParseEntryRequest(std::string const& items, uint32& entry)
++{
++    size_t const b = items.find_first_not_of(" \t");
++    if (b == std::string::npos) return false;
++    size_t const e = items.find_last_not_of(" \t");
++    std::string s = items.substr(b, e - b + 1);
++    size_t p = s.rfind("item:", 0) == 0 ? 5 : 0;
++    if (p >= s.size()) return false;
++    uint64 v = 0;
++    for (size_t i = p; i < s.size(); ++i)
++    {
++        if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
++        v = v * 10 + uint64(s[i] - '0');
++        if (v > 0xFFFFFFFFull) return false;
++    }
++    entry = uint32(v);
++    return entry != 0;
++}
++
++std::string ItemNameFor(Player const* viewer, ItemTemplate const* tpl)
++{
++    if (!tpl) return {};
++    LocaleConstant const loc = viewer && viewer->GetSession() ? viewer->GetSession()->GetSessionDbcLocale() : DEFAULT_LOCALE;
++    char const* name = tpl->GetName(loc);
++    if (!name || !*name) name = tpl->GetName(DEFAULT_LOCALE);
++    return name ? name : std::string();
++}
++
+ // "trade me some stuff": the bot opens a trade window with the player who asked (its owner, or the player leading its group:
+ // CheckActionContext) and puts in what he asked for, or what helps him (TradeShop::PickGifts). The game's own trade does the rest:
+ // nothing changes hands until he presses Accept, and the bot accepts once he has (API::trade_with, BotTrade::Decide).
+@@ -1103,7 +1134,38 @@ std::string RunTrade(Player* bot, Player* speaker, std::string const& items, std
+         return "you're already trading with someone";
+     if (speaker->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(speaker, TRADE_DISTANCE - 1.0f))
+         return "come closer so we can trade";
+-    std::vector<Item*> const gifts = TradeShop::PickGifts(bot, speaker, items);
++    std::vector<Item*> gifts;
++    if (uint32 entry = 0; ParseEntryRequest(items, entry))
++    {
++        // The click named one item: take its stacks straight from the bags, and when the bot has it but cannot hand it over
++        // (soulbound, quest item, a bag with things in it), say so instead of the misleading "I don't have any <name>".
++        std::vector<Item*> found;
++        bot->ForEachItem(ItemSearchLocation::Inventory, [&](Item* it)
++        {
++            if (it && it->GetEntry() == entry) found.push_back(it);
++            return ItemSearchCallbackResult::Continue;
++        });
++        if (found.empty())
++        {
++            ItemTemplate const* tpl = sObjectMgr->GetItemTemplate(entry);
++            if (!tpl)
++                return "I don't have that item.";
++            return "I don't have any " + ItemNameFor(speaker, tpl);
++        }
++        for (Item* it : found)
++            if (!it->IsNotEmptyBag() && it->CanBeTraded(false, true) && !it->IsBindedNotWith(speaker) &&
++                gifts.size() < TRADE_SLOT_TRADED_COUNT)
++                gifts.push_back(it);
++        if (gifts.empty())
++        {
++            std::string const name = ItemNameFor(speaker, found.front()->GetTemplate());
++            bool const soulbound = std::any_of(found.begin(), found.end(), [](Item* it) { return it->IsSoulBound() && !it->IsBOPTradeable(); });
++            return soulbound ? fmt::format("I can't trade {}: it is soulbound.", name)
++                             : fmt::format("I can't trade {}: it cannot be traded.", name);
++        }
++    }
++    else
++        gifts = TradeShop::PickGifts(bot, speaker, items);
+     if (gifts.empty())
+     {
+         // No water in the bags, but a mage makes it: conjure first, the craft order opens the trade when it is done.
+diff --git a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+index 5811fb0..6ed5b6a 100644
+--- a/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
++++ b/src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
+@@ -3434,6 +3434,88 @@ static bool OrderUseWeaponBuff(Player* sender, Player* bot, uint32 entry)
+     return true;
+ }
+ 
++// The first stack of `entry` in the bot's bags (worn gear is not a bag item: the owner clicks a bag slot).
++static Item* FindBagItemByEntry(Player* bot, uint32 entry)
++{
++    for (uint8 s = INVENTORY_SLOT_ITEM_START; s < INVENTORY_SLOT_ITEM_END; ++s)
++        if (Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s))
++            if (it->GetEntry() == entry)
++                return it;
++    for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
++        if (Bag* bag = bot->GetBagByPos(b))
++            for (uint32 s = 0; s < bag->GetBagSize(); ++s)
++                if (Item* it = bag->GetItemByPos(uint8(s)))
++                    if (it->GetEntry() == entry)
++                        return it;
++    return nullptr;
++}
++
++// "shelf <item id>": the owner shift-right-clicks a soulbound enchantable piece or an untradeable lockbox in the bot's bags.
++// The bot puts it in the trade window's bottom ("will not be traded") slot so the owner can enchant it or pick its lock in
++// place. Anything else is refused with a whisper and nothing is opened or moved: only those two kinds go there.
++static bool OrderShelf(Player* sender, Player* bot, std::string const& n)
++{
++    auto say = [&](std::string const& text) { Push(bot, WhisperIntent{ sender->GetName(), text }); };
++    std::string arg = n.size() > 6 ? n.substr(6) : std::string();
++    while (!arg.empty() && arg.front() == ' ') arg.erase(arg.begin());
++    while (!arg.empty() && arg.back() == ' ') arg.pop_back();
++    uint32 entry = 0;
++    if (size_t const p = arg.find("item:"); p != std::string::npos)
++    {
++        for (size_t i = p + 5; i < arg.size() && std::isdigit(static_cast<unsigned char>(arg[i])) && entry < 100000000u; ++i)
++            entry = entry * 10 + uint32(arg[i] - '0');
++    }
++    else if (!arg.empty() && std::all_of(arg.begin(), arg.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) && arg.size() < 10)
++        entry = uint32(std::stoul(arg));
++    if (!entry)
++    {
++        say("shelf what? link the piece, or give its item id");
++        return true;
++    }
++    Item* const item = FindBagItemByEntry(bot, entry);
++    if (!item || !item->GetTemplate())
++    {
++        say("i can't find that in my bags");
++        return true;
++    }
++    ItemTemplate const* const tmpl = item->GetTemplate();
++    LocaleConstant const loc = sender->GetSession() ? sender->GetSession()->GetSessionDbcLocale() : DEFAULT_LOCALE;
++    std::string const name = tmpl->GetName(loc);
++    bool const soulbound = item->IsSoulBound();
++    bool const tradeable = item->CanBeTraded(false, true);
++    bool const enchantable = tmpl->GetClass() == ITEM_CLASS_WEAPON || tmpl->GetClass() == ITEM_CLASS_ARMOR;
++    bool const lockbox = tmpl->HasFlag(ITEM_FLAG_HAS_LOOT) && tmpl->GetLockID() != 0;
++    bool const ok = (soulbound && enchantable) || (!tradeable && lockbox);
++    if (!ok)
++    {
++        std::string msg;
++        if (tradeable)
++            msg = fmt::format("{} can be traded normally: shift-left-click it to trade with me; the bottom slot is only for soulbound enchantable gear and untradeable lockboxes.", name);
++        else if (soulbound)
++            msg = fmt::format("{} is soulbound, but it is not enchantable gear or a lockbox: I can't put it in the bottom trade slot.", name);
++        else
++            msg = fmt::format("I can't put {} in the bottom trade slot: only soulbound enchantable gear and untradeable lockboxes go there.", name);
++        say(msg);
++        TC_LOG_INFO("playerbot.v2", "[owner_order] [shelf] {} <- {}: \"{}\" refused (soulbound {} tradeable {} enchantable {} lockbox {})",
++            bot->GetName(), sender->GetName(), n, soulbound, tradeable, enchantable, lockbox);
++        return true;
++    }
++    switch (::Playerbot::TradeShop::BeginEnchant(bot, sender, item))
++    {
++        case ::Playerbot::TradeShop::EnchantStart::Ok:           break;
++        case ::Playerbot::TradeShop::EnchantStart::BotTrading:   say("i'm trading with someone else right now"); return true;
++        case ::Playerbot::TradeShop::EnchantStart::OwnerTrading: say("you're already trading with someone"); return true;
++        case ::Playerbot::TradeShop::EnchantStart::TooFar:       say("come closer so we can trade"); return true;
++        case ::Playerbot::TradeShop::EnchantStart::BadPiece:     say("i can't find that in my bags"); return true;
++        default:                                                 say("the trade did not open"); return true;
++    }
++    TradeData* const window = bot->GetTradeData();
++    say(name + " goes in the bottom slot of the trade: put your enchant or lockpick on it, then accept");
++    TC_LOG_INFO("playerbot.v2", "[owner_order] [shelf] {} <- {}: \"{}\" -> {} ({}) in the not-traded slot, window {}", bot->GetName(),
++        sender->GetName(), n, name, item->IsEquipped() ? "worn" : "bags", window->GetSerial());
++    return true;
++}
++
+ // "enchant <item link, name or slot>": the owner puts an enchant on one of the bot's pieces, worn or in its bags. The bot opens a
+ // trade with him, puts the piece in the "will not be traded" slot and accepts once his enchant is on it (TradeShop::StoreEnchantJob,
+ // TradeShop::Step); nothing changes hands. Its owner only: anyone else could not even see what the window is for.
+@@ -3735,6 +3817,10 @@ bool BotCommandParser::DispatchSingleImpl(Player* sender, Player* bot, std::stri
+     if (normalized.rfind("enchant ", 0) == 0 && t_direct_whisper)
+         return OrderEnchant(sender, bot, normalized);
+ 
++    // The owner puts a soulbound enchantable piece or an untradeable lockbox in the bottom trade slot: shelf <item id>.
++    if (normalized.rfind("shelf ", 0) == 0 && t_direct_whisper)
++        return OrderShelf(sender, bot, normalized);
++
+     // "trade me" / "trade me <things>": the bot opens a trade and puts in what was asked for. Whispered to one bot only.
+     if ((normalized == "trade me" || normalized.rfind("trade me ", 0) == 0) && t_direct_whisper)
+         return OrderTradeMe(sender, bot, normalized);
+diff --git a/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp b/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
+index 8061ae2..99532c5 100644
+--- a/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
++++ b/src/modules/PlayerbotV2/Util/BotLocaleZhCN.cpp
+@@ -365,6 +365,18 @@ std::vector<Catalog::Entry> const& SimplifiedChineseEntries()
+         // ---- weapon buff items (useitem: sharpening stones, weightstones, wizard oils)
+         { "I can't use {} on my weapon: none of my equipped weapons can take it.", "我没法把{}用在武器上：身上装备的武器都不适用。" },
+         { "I can't use {}: I have no weapon equipped.", "我没法使用{}：我没有装备武器。" },
++        // ---- shift-click trade and bottom trade slot (trade me <entry> / shelf <entry>)
++        { "I don't have any {}", "我没有{}。" },
++        { "I don't have that item.", "我没有那件物品。" },
++        { "I can't trade {}: it is soulbound.", "我没法交易{}：它已经灵魂绑定了。" },
++        { "I can't trade {}: it cannot be traded.", "我没法交易{}：它不能交易。" },
++        { "shelf what? link the piece, or give its item id", "要放哪件？发物品链接或物品 ID。" },
++        { "i can't find that in my bags", "我的背包里找不到那件物品。" },
++        { "{} can be traded normally: shift-left-click it to trade with me; the bottom slot is only for soulbound enchantable gear and untradeable lockboxes.", "{}可以正常交易：按住 Shift 左键点击它就能和我交易；底部格子只放灵魂绑定的可附魔装备或不可交易的宝箱。" },
++        { "{} is soulbound, but it is not enchantable gear or a lockbox: I can't put it in the bottom trade slot.", "{}已经灵魂绑定，但不是可附魔的装备或宝箱：我没法把它放进交易栏底部格子。" },
++        { "I can't put {} in the bottom trade slot: only soulbound enchantable gear and untradeable lockboxes go there.", "我没法把{}放进交易栏底部格子：那里只放灵魂绑定的可附魔装备或不可交易的宝箱。" },
++        { "{} goes in the bottom slot of the trade: put your enchant or lockpick on it, then accept", "{}已放进交易栏底部格子：对它使用附魔或开锁，然后确认交易。" },
++        { "{} goes in the bottom slot of the trade: put your enchant on it and accept", "{}已放进交易栏底部格子：对它使用附魔，然后确认交易。" },
+         // ---- quests (QuestOrders)
+         { "I have no quests in my log.", "我的任务日志里没有任务。" },
+         { "Quests: {#} ({#} done, {#} open)", "任务：{}（完成{}，进行中{}）" },
