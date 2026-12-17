@@ -1,16 +1,5 @@
---- a/src/modules/PlayerbotV2/Api/BotTradeShop.h
-+++ b/src/modules/PlayerbotV2/Api/BotTradeShop.h
-@@ -73,6 +73,10 @@
- // when that window closes or after ten minutes; one per bot.
- void StoreEnchantJob(Player const* bot, ObjectGuid partner, ObjectGuid item, uint64 serial);
- 
-+// True while that order is still waiting for the owner's enchant (the job above, unexpired). API::trade_with keeps such a window
-+// past the plain idle deadline: a slow owner must not lose the window he is casting into.
-+bool HasEnchantJob(Player const* bot);
-+
- // "1) Linen Cloth x20 - 40s" lines packed into whisper-sized chunks.
- std::vector<std::string> Describe(std::vector<Offer> const& list);
- 
+diff --git a/src/modules/PlayerbotV2/Api/BotTradeShop.cpp b/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
+index fc397a2..1dd2207 100644
 --- a/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
 +++ b/src/modules/PlayerbotV2/Api/BotTradeShop.cpp
 @@ -18,6 +18,7 @@
@@ -21,7 +10,7 @@
  #include <mutex>
  #include <string_view>
  #include <unordered_map>
-@@ -381,6 +382,13 @@
+@@ -381,6 +382,13 @@ void StoreEnchantJob(Player const* bot, ObjectGuid partner, ObjectGuid item, uin
      g_enchant_jobs[bot->GetGUID().GetCounter()] = EnchantJob{ partner, item, serial, GameTime::GetGameTimeMS() };
  }
  
@@ -32,10 +21,10 @@
 +    return it != g_enchant_jobs.end() && GameTime::GetGameTimeMS() - it->second.stamp_ms <= kShelfLifeMs;
 +}
 +
- namespace {
- 
- // One step of a window opened for an enchant order: the piece goes in the "will not be traded" slot (the server lets a bound or worn
-@@ -408,26 +416,97 @@
+ EnchantStart BeginEnchant(Player* bot, Player* owner, Item* piece)
+ {
+     if (!bot || !owner || !piece || piece->GetOwnerGUID() != bot->GetGUID() ||
+@@ -439,26 +447,97 @@ Result StepEnchant(Player* bot, TradeData* mine, TradeData* his, Player* partner
              partner->GetName());
          return Result::Locked;
      }
@@ -147,7 +136,7 @@
  }
  
  } // namespace
-@@ -543,9 +622,14 @@
+@@ -574,9 +653,14 @@ Result Step(Player* bot, TradeData* mine, TradeData* his, bool gift_ok, bool fro
              auto it = g_enchant_jobs.find(bot->GetGUID().GetCounter());
              if (it != g_enchant_jobs.end())
              {
@@ -164,9 +153,26 @@
                  else
                  {
                      job = it->second;
+diff --git a/src/modules/PlayerbotV2/Api/BotTradeShop.h b/src/modules/PlayerbotV2/Api/BotTradeShop.h
+index dd5305b..4f687f0 100644
+--- a/src/modules/PlayerbotV2/Api/BotTradeShop.h
++++ b/src/modules/PlayerbotV2/Api/BotTradeShop.h
+@@ -73,6 +73,10 @@ void StoreGift(Player const* bot, ObjectGuid partner, std::vector<ObjectGuid> it
+ // when that window closes or after ten minutes; one per bot.
+ void StoreEnchantJob(Player const* bot, ObjectGuid partner, ObjectGuid item, uint64 serial);
+ 
++// True while that order is still waiting for the owner's enchant (the job above, unexpired). API::trade_with keeps such a window
++// past the plain idle deadline: a slow owner must not lose the window he is casting into.
++bool HasEnchantJob(Player const* bot);
++
+ // Opens (or reuses) the trade window between `bot` and `owner` for an enchant on `piece` (worn or in the bags, never the bank) and
+ // stores the job (StoreEnchantJob). The callers check that `owner` may order the bot: the "enchant <item>" whisper
+ // (BotCommandParser) and the panel's INV_ACT enchant (Session/AddonRemote.cpp). Nothing changes hands: the piece only sits in the
+diff --git a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+index 4ccebb2..c43c221 100644
 --- a/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
 +++ b/src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
-@@ -5994,9 +5994,16 @@
+@@ -6116,9 +6116,16 @@ Result API::trade_with(ObjectGuid owner, bool gift_ok, bool from_owner)
          uint32 const now_ms = GameTime::GetGameTimeMS();
          Playerbot::Trade::Seen& seen = s_trade_seen[me];
          Playerbot::Trade::Adopt(seen, mine->GetSerial(), now_ms);
