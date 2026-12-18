@@ -1,0 +1,86 @@
+--- a/src/modules/PlayerbotV2/Bot/BotAI.h
++++ b/src/modules/PlayerbotV2/Bot/BotAI.h
+@@ -5529,7 +5529,16 @@
+     // self-expiring and the recall rule bounds it further by range and
+     // group-combat state — a fight or a real separation still recalls.
+     void grant_detour(uint32 now_ms, uint32 dur_ms = 8000)
+-    { detour_until_ms_ = now_ms + dur_ms; }
++    { detour_until_ms_ = now_ms + dur_ms; detour_loot_ = false; }
++    // The loot drain's own lease: ended as soon as the corpse queue is done (clear_loot_detour) without cutting short a
++    // companion-quest walk's detour.
++    void grant_loot_detour(uint32 now_ms, uint32 dur_ms = 8000)
++    { detour_until_ms_ = now_ms + dur_ms; detour_loot_ = true; }
++    void clear_loot_detour()
++    {
++        if (detour_loot_)
++            detour_until_ms_ = 0;
++    }
+     bool detour_active(uint32 now_ms) const
+     { return detour_until_ms_ != 0 && now_ms < detour_until_ms_; }
+     // Raid damage-school rule (PveOrder::SchoolHint) bookkeeping for the
+@@ -5553,6 +5562,7 @@
+     };
+ private:
+     uint32 detour_until_ms_ = 0;
++    bool   detour_loot_ = false;
+     CachedGraveDist cached_grave_dist_{};
+     std::unordered_map<uint32, uint32> cast_emit_until_ms_;
+     // End of the global cooldown the last emitted GCD-bound cast starts (note_gcd_started).
+--- a/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+@@ -173,7 +173,10 @@
+     if (Services::Registry().peek_loot_size(s.bot_id()) <= 0)
+     {
+         // Queue drained — reset the "look at the body" pause so the
+-        // next death gets a fresh hesitation window.
++        // next death gets a fresh hesitation window, and end the loot-walk detour lease now so the
++        // follow recall takes the bot back right after its last corpse instead of it standing there
++        // until the 8 s lease runs out.
++        ai.clear_loot_detour();
+         if (ai.pending_loot_drain_at_ms() != 0)
+             ai.set_pending_loot_drain_at_ms(0);
+         return false;
+@@ -202,6 +205,10 @@
+     // Guard for the Phase-2 rotate: remembers the first corpse rotated to
+     // the back this tick so the drain loop can't spin on a single corpse.
+     ObjectGuid rotate_sentinel;
++    // True when this tick the bot is actually working a corpse (walking to it, waiting in loot range, looting or skinning it):
++    // the detour lease is kept. When the tick only dropped/rotated corpses (nothing left to take, or everything waits for the
++    // player) the lease is cleared below so the bot follows again instead of standing beside the corpse.
++    bool committed = false;
+     Services::Registry().with_loot(s.bot_id(),
+         [&](std::deque<ObjectGuid>& q)
+         {
+@@ -270,6 +277,7 @@
+                 const float dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+                 if (dist <= kLootRange)
+                 {
++                    committed = true;
+                     // First-in-chain hesitation: when we're in range but
+                     // haven't yet emitted a loot for this drain sequence,
+                     // arm a 300–1500ms pause. Subsequent corpses in the
+@@ -604,18 +612,23 @@
+                     }
+                     emit.move_to(c->GetPositionX(), c->GetPositionY(),
+                                  c->GetPositionZ(), /*run*/ true);
++                    committed = true;
+                     // Lease a few seconds of follow-recall slack so a grouped
+                     // bot can actually REACH the corpse — without it,
+                     // ingroup:follow_recall yanked the bot back every other
+                     // tick and looting starved (2026-06-11 Deadmines: 7-33
+                     // corpses pending, zero drained).
+-                    ai.grant_detour(s.published_at_ms());
++                    ai.grant_loot_detour(s.published_at_ms());
+                     ai.set_last_rule_fired("idle:move_to_corpse");
+                 }
+                 emitted = true;
+                 return;   // one corpse per tick
+             }
+         });
++    // Every queued corpse was dropped or is waiting for the player (nothing walked to / looted this tick): drop the detour lease
++    // so the follow recall takes the bot back instead of it standing beside the last corpse until the 8 s lease expires.
++    if (!committed)
++        ai.clear_loot_detour();
+     return emitted;
+ }
+ 
