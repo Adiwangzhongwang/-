@@ -1,0 +1,50 @@
+--- a/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
++++ b/src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
+@@ -114,6 +114,31 @@
+         && !c->HasUnitFlag3(UNIT_FLAG3_ALREADY_SKINNED);
+ }
+ 
++// Something on this corpse this bot can still take: gold (unless quest-only) or an item slot that is not taken/blocked and that
++// the bot can store. Same takeable criterion the in-range Phase-1 check uses, for the pre-walk check below.
++bool HasTakeableLootForBot(Player* p, Creature* c, bool quest_only)
++{
++    Loot* loot = c->GetLootForPlayer(p);
++    if (!loot)
++        return false;
++    if (loot->gold != 0 && !quest_only)
++        return true;
++    for (uint8 ls = 0; ls < loot->items.size(); ++ls)
++    {
++        NotNormalLootItem* ffaItem = nullptr;
++        LootItem* li = loot->LootItemInSlot(ls, p, &ffaItem);
++        if (!li || li->is_blocked) continue;
++        if (quest_only && !IsPendingQuestLoot(p, loot, ls)) continue;
++        const bool taken = ffaItem ? ffaItem->is_looted : li->is_looted;
++        if (taken) continue;
++        ItemPosCountVec dest;
++        if (p->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, li->itemid, li->count) != EQUIP_ERR_OK)
++            continue;
++        return true;
++    }
++    return false;
++}
++
+ bool LootDrainGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const& g, uint32 now_ms)
+ {
+     // A bot a player leads or owns loots only its own quest drops (LootDrainFire): the player takes the rest, so no bot runs off to a
+@@ -230,6 +255,15 @@
+                     q.pop_front();
+                     continue;
+                 }
++                // "autoloot on": the player has already had his pick — if nothing is left on the corpse for this bot (the player
++                // emptied it, or it never dropped anything) drop it here without walking over. The in-range check below only runs
++                // after the bot has already walked to the corpse, so without this the bots ran to every corpse the player had just
++                // looted empty and stood there until the in-range check popped it.
++                if (!quest_only && !HasTakeableLootForBot(p, c, false) && !SkinnableForBot(p, c))
++                {
++                    q.pop_front();
++                    continue;
++                }
+                 const float dx = c->GetPositionX() - bx;
+                 const float dy = c->GetPositionY() - by;
+                 const float dz = c->GetPositionZ() - bz;
