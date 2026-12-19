@@ -47,24 +47,26 @@ jobs:
           git checkout-index -f -a
           git log -1 --format='%h %ci %s'
 
-      - name: Apply Spell Glow patch
+      - name: Apply Spell Glow source patch
         shell: bash
         run: |
           cd src
-          if ! git apply --verbose --whitespace=nowarn ../.github/comfy-patches/spellglow.patch; then
-            echo "--- git apply failed; debugging ---"
-            git --version
-            git config --get core.autocrlf || true
-            git config --get core.eol || true
-            git status --short | head -5 || true
-            sed -n '41,48p' CMakeLists.txt | cat -A
-            exit 1
-          fi
-          echo "--- verify patch landed ---"
+          git apply --verbose --whitespace=nowarn ../.github/comfy-patches/spellglow.patch
+          echo "--- source patch applied ---"
           grep -n "SpellGlowCapture\|SpellGlowDraw\|SpellGlowReset" src/comfyatmos.cpp
+          grep -n "LampGlowDarkAmount" src/lampglow.h src/lampglow.cpp
+
+      - name: Add CMakeLists and ini entries
+        shell: bash
+        run: |
+          set -e
+          cd src
+          sed -i 's|^    src/grade.cpp$|    src/grade.cpp\n    src/spellglow.cpp|' CMakeLists.txt
+          awk 'FNR==NR { block = block $0 "\n"; next } /^; The grass in the wind/ { printf "%s", block } { print }' ../.github/comfy-patches/spellglow-build-files.txt comfyatmos.ini > comfyatmos.ini.new
+          mv comfyatmos.ini.new comfyatmos.ini
+          echo "--- verify ---"
           grep -n "spellglow" CMakeLists.txt
           grep -n "^\[spellglow\]" comfyatmos.ini
-          grep -n "LampGlowDarkAmount" src/lampglow.h src/lampglow.cpp
 
       - name: Configure (CMake, Win32 / MSVC)
         shell: pwsh
