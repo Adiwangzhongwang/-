@@ -1,0 +1,617 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c29360d..008057a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -41,6 +41,7 @@ add_library(comfyatmos SHARED
+     src/report.cpp
+     src/water.cpp
+     src/grade.cpp
++    src/spellglow.cpp
+     src/grass.cpp
+     src/timeofday.cpp
+     src/beacon.cpp
+diff --git a/comfyatmos.ini b/comfyatmos.ini
+index ebf16a9..a66d115 100644
+--- a/comfyatmos.ini
++++ b/comfyatmos.ini
+@@ -390,6 +390,22 @@ night        = 100     ; 0..200: the saturation at full night (Night Saturation)
+ gameGlow     = 15      ; 0..200: the game's Full Screen Glow, in % of its own; 0 = none (Game Glow). Needs the
+                        ; game's Full Screen Glow on, and works with the Color Effects box off
+ 
++; Spell Glow (2026-12-20): spell effects, fires and other bright emissive pixels keep their light at night
++; and get a halo like the lamps and torches (spellglow.cpp). Night Darkness multiplies the whole world
++; image, particles included, by the night's factor; this pass treats the bright pixels of the scene as
++; lights of their own: a pixel brighter than threshold gets its own colour back (times core x the night's
++; darkness) and every pixel within radius of such a pixel gets a halo of their colour. Only at night: by
++; day and indoors nothing is drawn. Needs Volumetric Light on (as Night Darkness does).
++[spellglow]
++enabled   = 1       ; 0 = off (Spell Glow)
++threshold = 0.58    ; 0..1: un-darkened scene brightness where a pixel counts as spell light. Lower catches
++                    ; more (moonlit stone, snow), higher only the brightest cores
++softness  = 0.22    ; 0.01..1: brightness under the threshold over which its weight eases in
++core      = 1.2     ; 0..4: the glowing pixels' own brightness, times the night's darkness; 1 = as the game
++                    ; drew them before the darkness, above 1 brighter (Spell Core)
++glow      = 1.2     ; 0..4: the halo's strength (Spell Glow)
++radius    = 0.020   ; 0.004..0.2: the halo's radius, as a share of the screen height (Spell Glow Radius)
++
+ ; The grass in the wind (comfygrass until 2026-10-06). The client's grass draws through a vertex shader of ours:
+ ; two waves sway each blade from its root, and the blades lean away from your character. Remove comfygrass.dll
+ ; from dlls.txt: while it is loaded, its grass is drawn and this section does nothing.
+diff --git a/src/comfyatmos.cpp b/src/comfyatmos.cpp
+index f953543..415733c 100644
+--- a/src/comfyatmos.cpp
++++ b/src/comfyatmos.cpp
+@@ -41,6 +41,7 @@
+ #include "rays.h"
+ #include "shadercache.h"
+ #include "shadow.h"
++#include "spellglow.h"
+ #include "sun.h"
+ #include "sundot.h"
+ #include "sunshadows.h"
+@@ -846,6 +847,9 @@ namespace
+                 rt->lpVtbl->Release(rt);
+             }
+         }
++        // Spell Glow (spellglow.cpp): copy the scene before the night's darkness, lamps and fog light, so
++        // bright spell effects and fires keep their light and get a halo once the darkness is drawn.
++        SpellGlowCapture(dev);
+         if (g_volumePending)
+         {
+             // The light first: the rays streak what is bright on screen, and the light was part of that
+@@ -865,6 +869,10 @@ namespace
+             BenchSectionBegin(dev, kBenchLamps);
+             const bool lamps = !shadowDebug && LampGlowDraw(dev);
+             BenchSectionEnd(dev, kBenchLamps, lamps);
++            // Spell Glow (spellglow.cpp): after the night's darkness, so its restored light and halo are added
++            // over the darkened scene (and before the rays, which streak it with the rest of what is bright).
++            if (!shadowDebug)
++                SpellGlowDraw(dev);
+         }
+         BenchSectionBegin(dev, kBenchRays);
+         const bool ran = RaysBeforeUI(dev);
+@@ -1145,6 +1153,7 @@ namespace
+             GameGlowReset();
+             WaterReset();
+             GradeReset();
++        SpellGlowReset();
+         SunDotReset();
+             CloudsReset();
+             ForgetMistTextures();
+@@ -1292,6 +1301,7 @@ namespace
+         GameGlowReset();
+         WaterReset();
+         GradeReset();
++        SpellGlowReset();
+         SunDotReset();
+         BeaconReset();
+         GrassReset();
+@@ -1551,6 +1561,7 @@ namespace
+         GameGlowReset();
+         WaterReset();
+         GradeReset();
++        SpellGlowReset();
+         SunDotReset();
+         CloudsReset();
+         ForgetMistTextures();
+diff --git a/src/config.cpp b/src/config.cpp
+index 72f2719..5fb79aa 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -60,6 +60,7 @@ namespace
+     const wchar_t* kRays    = L"rays";
+     const wchar_t* kNight   = L"night";
+     const wchar_t* kColour  = L"colour";
++    const wchar_t* kSpell   = L"spellglow";
+     const wchar_t* kLighthouse = L"lighthouse";
+     const wchar_t* kGrass   = L"grass";
+     const wchar_t* kTime    = L"time";
+@@ -523,6 +524,14 @@ void LoadSettings(const wchar_t* ini)
+     s.colour.night = Clamp(GetF(kColour, L"night", s.colour.night, ini), 0.0f, 200.0f);
+     s.colour.gameGlow = Clamp(GetF(kColour, L"gameGlow", s.colour.gameGlow, ini), 0.0f, 200.0f);
+ 
++    // Spell Glow (spellglow.cpp): bright spell effects and fires kept out of the night's darkness, and their halo.
++    s.spellglow.enabled   = GetB(kSpell, L"enabled", s.spellglow.enabled, ini);
++    s.spellglow.threshold = Clamp(GetF(kSpell, L"threshold", s.spellglow.threshold, ini), 0.0f, 1.0f);
++    s.spellglow.softness  = Clamp(GetF(kSpell, L"softness", s.spellglow.softness, ini), 0.01f, 1.0f);
++    s.spellglow.core      = Clamp(GetF(kSpell, L"core", s.spellglow.core, ini), 0.0f, 4.0f);
++    s.spellglow.glow      = Clamp(GetF(kSpell, L"glow", s.spellglow.glow, ini), 0.0f, 4.0f);
++    s.spellglow.radius    = Clamp(GetF(kSpell, L"radius", s.spellglow.radius, ini), 0.004f, 0.2f);
++
+     GrassSettings& g = s.grass;
+     g.enabled         = GetB(kGrass, L"enabled", g.enabled, ini);
+     g.scale           = Clamp(GetF(kGrass, L"scale", g.scale, ini), 0.0f, 5.0f);
+diff --git a/src/config.h b/src/config.h
+index 346ef8e..3f93055 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -105,6 +105,19 @@ struct ColourSettings
+                                 // 2026-10-16 (the owner), 80 before
+ };
+ 
++// Spell Glow (2026-12-20): spell effects, fires and other bright emissive pixels draw their own bright
++// colours, and Night Darkness (lampglow.cpp) multiplied them with the world. This pass keeps them out of
++// the darkness and adds a halo around them, as the lamps glow (spellglow.cpp).
++struct SpellGlowSettings
++{
++    bool  enabled = true;       // the Spell Glow box
++    float threshold = 0.58f;    // 0..1: un-darkened scene brightness where a pixel counts as spell light
++    float softness  = 0.22f;    // 0..1: brightness under the threshold where its weight fades in
++    float core      = 1.20f;    // 0..4: brightness kept of the glowing pixels, 1 = as the game drew them
++    float glow      = 1.20f;    // 0..4: the halo's strength
++    float radius    = 0.020f;   // 0.004..0.2: halo radius, as a share of the screen height
++};
++
+ // A readable depth buffer (depth.cpp), which the volumetric light reads. Off unless enabled.
+ struct DepthSettings
+ {
+@@ -729,6 +742,7 @@ struct Settings
+     SunSettings  sun;
+     NightSettings night;
+     ColourSettings colour;
++    SpellGlowSettings spellglow;
+     LighthouseSettings lighthouse;
+     GrassSettings grass;
+     TimeSettings time;
+diff --git a/src/lampglow.cpp b/src/lampglow.cpp
+index fa67e4b..941fce1 100644
+--- a/src/lampglow.cpp
++++ b/src/lampglow.cpp
+@@ -399,6 +399,9 @@ static bool LampsOn()
+     return l.enabled && (l.strength > 0.0f || l.debug);
+ }
+ 
++// The night's darkness last drawn on the world, 0..1 (LampGlowDarkAmount): 0 by day, indoors or off.
++static float g_darkAmount = 0.0f;
++
+ bool LampGlowActive()
+ {
+     const NightSettings& n = g_cfg.night;
+@@ -410,6 +413,11 @@ bool LampGlowWantsLights()
+     return LampsOn() && LampGlowActive();
+ }
+ 
++float LampGlowDarkAmount()
++{
++    return g_darkAmount;
++}
++
+ namespace
+ {
+     // Which quarter tiles (kFineX x kFineY) a light's reach can show in: the box round its sphere, projected. With
+@@ -476,6 +484,7 @@ namespace
+ 
+ bool LampGlowDraw(IDirect3DDevice9* dev)
+ {
++    g_darkAmount = 0.0f;
+     const bool logThis = g_logNext;
+     g_logNext = false;
+     if (!LampGlowActive() || (g_cfg.shadow.debugSkip & 16))
+@@ -525,6 +534,13 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
+     // alone, over black.
+     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f };
+     const bool dark = !l.debug && NightDark(darkWorld, darkSky);
++    if (dark)   // the darkest channel is the one the night's factor cuts most: 1 - it is how dark the world is
++    {
++        float m = darkWorld[0];
++        if (darkWorld[1] < m) m = darkWorld[1];
++        if (darkWorld[2] < m) m = darkWorld[2];
++        g_darkAmount = 1.0f - (m < 0.0f ? 0.0f : (m > 1.0f ? 1.0f : m));
++    }
+ 
+     const float scale = DayScale();
+     // debug shows the same glow, over black, so its shape can be seen as it is drawn.
+diff --git a/src/lampglow.h b/src/lampglow.h
+index 0d3df68..2aa44d5 100644
+--- a/src/lampglow.h
++++ b/src/lampglow.h
+@@ -9,5 +9,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev);  // before the UI, after the volumetri
+ void LampGlowReset();                      // before Reset
+ void LampGlowProbe();                      // log the next draw
+ 
++// How much the last draw darkened the world at night: 1 - the darkest channel of the night's factor on the
++// world, 0 by day, indoors or before Night Darkness has drawn (spellglow.cpp keeps spell effects out of it).
++float LampGlowDarkAmount();
++
+ // The fog the world was drawn with, as sent to the device (comfyatmos.cpp): false before the client set one.
+ bool WorldFog(float& start, float& end);
+diff --git a/src/shadercache.cpp b/src/shadercache.cpp
+index 2983f6d..3c6e993 100644
+--- a/src/shadercache.cpp
++++ b/src/shadercache.cpp
+@@ -260,6 +260,7 @@ void ShaderCacheStart(const wchar_t* dir)
+     LampGlowShaderList();
+     BeaconShaderList();
+     GradeShaderList();
++    SpellGlowShaderList();
+     GrassShaderList();
+     CloudsShaderList();
+     BodyMaskShaderList();
+diff --git a/src/shadercache.h b/src/shadercache.h
+index d6926a3..e23f203 100644
+--- a/src/shadercache.h
++++ b/src/shadercache.h
+@@ -21,6 +21,7 @@ void BeaconShaderList();
+ void BodyMaskShaderList();
+ void CoverShaderList();
+ void GradeShaderList();
++void SpellGlowShaderList();
+ void GrassShaderList();
+ void CloudsShaderList();
+ void LampGlowShaderList();
+diff --git a/src/spellglow.cpp b/src/spellglow.cpp
+new file mode 100644
+index 0000000..f7de1a5
+--- /dev/null
++++ b/src/spellglow.cpp
+@@ -0,0 +1,346 @@
++// spellglow: the glow of spell effects and other bright emissive pixels at night (2026-12-20).
++//
++// Night Darkness (lampglow.cpp) multiplies the whole world image, particles included, by the night's
++// factor: pixel = scene x dark. Spell effects such as a paladin's Consecration or a mage's Fireball are
++// drawn by the client with their own bright additive colours (they are lit by nothing in the world), and
++// the game's own zone lighting leaves them alone; after that multiply they are dim like the stones and do
++// not glow. The lamps and torches are exempt because the lamps pass knows where they are in the world and
++// lights them back; a spell effect has no lamp record, so the pass does not know it is there.
++//
++// This pass treats the bright pixels of the scene as lights in their own right, in screen space:
++//
++//   1. SpellGlowCapture, before the night's darkness and the lamps: the back buffer (the world after the
++//      game's Full Screen Glow) is copied into our texture, g_scene. Nothing else reads it while the
++//      darkness is drawn.
++//   2. SpellGlowDraw, after LampGlowDraw: one full-screen additive pass over the darkened scene. For every
++//      pixel it measures how bright the copied scene is there: luminance above [spellglow] threshold, with
++//      softness under it, and never the sky (the far plane of the world's depth). A bright pixel gets its
++//      own colour added back, times core x the night's darkness (core 1 = as bright as the game drew it
++//      before the darkness; above 1 brighter). Every pixel near bright ones also gets the average of their
++//      colour, haloing out to radius pixels: the glow in the air round a spell, as round a torch.
++//      The pixels of the UI are drawn later; the pass runs at the world -> UI boundary.
++//
++// The night's darkness is in world space (the ground, walls, sky and the particles all darkened alike), so
++// the pass reads the amount LampGlowDraw reports (LampGlowDarkAmount) rather than a light position: by day
++// or indoors it is 0 and the pass draws nothing. It does not move light on surfaces in 3D round a spell;
++// the halo is what the eye sees of a light's scattering between the spell and the camera.
++//
++// Runs only while the volumetric light does (as the lamps and Night Darkness do): without the readable
++// depth the sky cannot be told from the world, and the darkness is not drawn anyway.
++
++#define CINTERFACE
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++
++#include <windows.h>
++#include <d3d9.h>
++
++#include "common.h"
++#include "config.h"
++#include "depth.h"
++#include "lampglow.h"
++#include "shadercache.h"
++#include "shadow.h"
++#include "spellglow.h"
++
++#include <cmath>
++#include <cstring>
++
++namespace
++{
++    const char* kHlsl = R"HLSL(
++sampler2D sScene : register(s0);    // the scene before the night's darkness (the back buffer copied)
++sampler2D sDepth : register(s1);    // the world's depth: the sky is no spell light
++float4 gTexel : register(c0);       // xy: one pixel in uv; z: width, w: height
++float4 gA     : register(c1);       // x: threshold, y: softness, z: core gain, w: halo gain
++float4 gB     : register(c2);       // x: halo radius in pixels, y: MinZ, z: 1 / (MaxZ - MinZ)
++
++static const float2 kDir[8] = {
++    float2( 1.0,  0.0), float2(-1.0,  0.0), float2( 0.0,  1.0), float2( 0.0, -1.0),
++    float2( 0.70710678,  0.70710678), float2(-0.70710678,  0.70710678),
++    float2( 0.70710678, -0.70710678), float2(-0.70710678, -0.70710678) };
++
++float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
++
++// How much a pixel of the copied scene glows: its luminance over the threshold, eased in over softness.
++float Weight(float2 uv)
++{
++    float l = Luma(tex2Dlod(sScene, float4(uv, 0.0, 0.0)).rgb);
++    float w = saturate((l - (gA.x - gA.y)) / max(gA.y, 0.001));
++    return w * w * (3.0 - 2.0 * w);
++}
++
++float4 main(float2 uv : TEXCOORD0) : COLOR
++{
++    float raw = saturate((tex2Dlod(sDepth, float4(uv, 0.0, 0.0)).r - gB.y) * gB.z);
++    if (raw >= 0.99999)
++        return float4(0.0, 0.0, 0.0, 1.0);                              // the sky: no glow over moons and stars
++    float3 c0 = tex2Dlod(sScene, float4(uv, 0.0, 0.0)).rgb;
++    float  w0 = Weight(uv);
++    float2 px = gTexel.xy * gB.x;                                      // one halo radius in uv
++    float3 sum = 0.0;
++    float  wsum = 0.0;
++    [unroll] for (int i = 0; i < 8; i++)
++    {
++        float2 a = uv + kDir[i] * (px * 0.55);                         // inner ring
++        float  wa = Weight(a);
++        sum  += tex2Dlod(sScene, float4(a, 0.0, 0.0)).rgb * wa;
++        wsum += wa;
++        float2 b = uv + kDir[i] * px;                                  // outer ring
++        float  wb = Weight(b);
++        sum  += tex2Dlod(sScene, float4(b, 0.0, 0.0)).rgb * (wb * 0.5);
++        wsum += wb * 0.5;
++    }
++    float3 halo = sum / max(wsum, 1e-4);                               // average colour of the glowing ones near
++    float3 add = c0 * (w0 * gA.z) + halo * gA.w;
++    if (!(add.r >= 0.0 && add.g >= 0.0 && add.b >= 0.0 && add.r < 16.0 && add.g < 16.0 && add.b < 16.0))
++        add = 0.0;
++    return float4(saturate(add), 1.0);
++}
++)HLSL";
++
++    IDirect3DTexture9*     g_scene = nullptr;
++    IDirect3DSurface9*     g_sceneSurf = nullptr;
++    UINT                   g_sceneW = 0, g_sceneH = 0;
++    D3DFORMAT              g_sceneFmt = D3DFMT_UNKNOWN;
++    IDirect3DPixelShader9* g_ps = nullptr;
++    IDirect3DStateBlock9*  g_sb = nullptr;
++    bool                   g_failed = false;      // a resource could not be made: off until the next Reset
++    bool                   g_captured = false;    // the scene was copied this frame
++    bool                   g_stretchWarned = false;
++
++    template <typename T> void SafeRelease(T*& p)
++    {
++        if (p) { p->lpVtbl->Release(p); p = nullptr; }
++    }
++
++    bool MakeShader(IDirect3DDevice9* dev)
++    {
++        if (g_ps)
++            return true;
++        auto compile = reinterpret_cast<PFN_D3DCompile>(CompilerProc("D3DCompile"));
++        OgBlob* code = nullptr;
++        OgBlob* errs = nullptr;
++        bool ok = false;
++        if (!compile || FAILED(compile(kHlsl, strlen(kHlsl), "spellglow", nullptr, nullptr, "main", "ps_3_0",
++                                       0, 0, &code, &errs)) || !code)
++            Log("spellglow: the shader failed to compile: %s",
++                errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : "(no compiler)");
++        else if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)),
++                                                       &g_ps)) || !g_ps)
++            Log("spellglow: the shader could not be created");
++        else
++            ok = true;
++        if (code) code->lpVtbl->Release(code);
++        if (errs) errs->lpVtbl->Release(errs);
++        return ok;
++    }
++
++    // The copy of the scene, made again when its size or format changes (as grade.cpp's copy).
++    bool MakeScene(IDirect3DDevice9* dev, const D3DSURFACE_DESC& d)
++    {
++        if (g_scene && g_sceneW == d.Width && g_sceneH == d.Height && g_sceneFmt == d.Format)
++            return true;
++        SafeRelease(g_sceneSurf);
++        SafeRelease(g_scene);
++        HRESULT hr = dev->lpVtbl->CreateTexture(dev, d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format,
++                                                D3DPOOL_DEFAULT, &g_scene, nullptr);
++        if (SUCCEEDED(hr))
++            hr = g_scene->lpVtbl->GetSurfaceLevel(g_scene, 0, &g_sceneSurf);
++        if (FAILED(hr))
++        {
++            Log("spellglow: could not create the %ux%u scene copy (format %u, hr=0x%08lX): no spell glow",
++                d.Width, d.Height, static_cast<unsigned>(d.Format), static_cast<unsigned long>(hr));
++            SafeRelease(g_sceneSurf);
++            SafeRelease(g_scene);
++            return false;
++        }
++        g_sceneW = d.Width;
++        g_sceneH = d.Height;
++        g_sceneFmt = d.Format;
++        Log("spellglow: scene copy made, %ux%u, format %u", g_sceneW, g_sceneH, static_cast<unsigned>(g_sceneFmt));
++        return true;
++    }
++
++    struct QuadVertex { float x, y, z, rhw, u, v; };
++
++    const D3DRENDERSTATETYPE kTouched[] = {
++        D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE,
++        D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE,
++        D3DRS_STENCILENABLE, D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
++    };
++    constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
++}
++
++void SpellGlowCapture(IDirect3DDevice9* dev)
++{
++    g_captured = false;
++    const SpellGlowSettings& s = g_cfg.spellglow;
++    if (!dev || !s.enabled || !g_cfg.master || g_failed || LampGlowDarkAmount() < 0.02f)
++        return;
++    IDirect3DSurface9* bb = nullptr;
++    if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
++        return;
++    D3DSURFACE_DESC d = {};
++    bb->lpVtbl->GetDesc(bb, &d);
++    bool ok = false;
++    if (!MakeShader(dev) || !MakeScene(dev, d))
++    {
++        g_failed = true;
++    }
++    else
++    {
++        ok = SUCCEEDED(dev->lpVtbl->StretchRect(dev, bb, nullptr, g_sceneSurf, nullptr, D3DTEXF_NONE));
++        if (!ok && !g_stretchWarned)
++        {
++            g_stretchWarned = true;
++            Log("spellglow: StretchRect of the back buffer to the scene copy failed (format %u, %ux%u): no spell glow",
++                static_cast<unsigned>(d.Format), d.Width, d.Height);
++        }
++    }
++    bb->lpVtbl->Release(bb);
++    g_captured = ok;
++}
++
++bool SpellGlowDraw(IDirect3DDevice9* dev)
++{
++    const bool was = g_captured;
++    g_captured = false;
++    const SpellGlowSettings& s = g_cfg.spellglow;
++    if (!was || !dev || !s.enabled || !g_cfg.master || g_failed || !g_ps || !g_scene)
++        return false;
++    const float night = LampGlowDarkAmount();
++    if (night < 0.02f)
++        return false;
++    IDirect3DTexture9* depth = DepthWorldTexture();
++    if (!depth)
++        return false;
++    IDirect3DSurface9* rt = nullptr;
++    if (FAILED(dev->lpVtbl->GetRenderTarget(dev, 0, &rt)) || !rt)
++        return false;
++    D3DSURFACE_DESC td = {};
++    rt->lpVtbl->GetDesc(rt, &td);
++    rt->lpVtbl->Release(rt);
++    if (td.Width == 0 || td.Height == 0)
++        return false;
++    if (!g_sb && (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb))
++        return false;
++
++    float minZ = 0.0f, maxZ = 1.0f;
++    ShadowWorldDepthRange(minZ, maxZ);
++
++    auto* d = dev->lpVtbl;
++
++    // --- save ---------------------------------------------------------------------------------------
++    g_sb->lpVtbl->Capture(g_sb);
++    DWORD saved[kTouchedCount];
++    for (int i = 0; i < kTouchedCount; ++i)
++        d->GetRenderState(dev, kTouched[i], &saved[i]);
++    IDirect3DBaseTexture9*       oldTex0 = nullptr;
++    IDirect3DBaseTexture9*       oldTex1 = nullptr;
++    IDirect3DVertexShader9*      oldVS   = nullptr;
++    IDirect3DPixelShader9*       oldPS   = nullptr;
++    IDirect3DVertexDeclaration9* oldDecl = nullptr;
++    DWORD                        oldFVF  = 0;
++    d->GetTexture(dev, 0, &oldTex0);
++    d->GetTexture(dev, 1, &oldTex1);
++    d->GetVertexShader(dev, &oldVS);
++    d->GetPixelShader(dev, &oldPS);
++    d->GetVertexDeclaration(dev, &oldDecl);
++    d->GetFVF(dev, &oldFVF);
++
++    // --- the pass: additive, the back buffer keeps the darkened scene and gets the light back ---------
++    d->SetRenderState(dev, D3DRS_ZENABLE,           D3DZB_FALSE);
++    d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
++    d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,   FALSE);
++    d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  TRUE);
++    d->SetRenderState(dev, D3DRS_SRCBLEND,          D3DBLEND_ONE);
++    d->SetRenderState(dev, D3DRS_DESTBLEND,         D3DBLEND_ONE);
++    d->SetRenderState(dev, D3DRS_BLENDOP,           D3DBLENDOP_ADD);
++    d->SetRenderState(dev, D3DRS_CULLMODE,          D3DCULL_NONE);
++    d->SetRenderState(dev, D3DRS_FOGENABLE,         FALSE);
++    d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
++    d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
++    d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
++                                                    D3DCOLORWRITEENABLE_BLUE);
++    d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
++    d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_scene));
++    d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(depth));
++    d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
++    d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
++    d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
++    d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
++    d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
++    d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
++    d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
++    d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
++    d->SetSamplerState(dev, 1, D3DSAMP_MINFILTER, D3DTEXF_POINT);
++    d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
++    d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
++    d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
++    d->SetVertexShader(dev, nullptr);
++    d->SetPixelShader(dev, g_ps);
++    d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
++
++    float pc[12];
++    pc[0] = 1.0f / static_cast<float>(td.Width);
++    pc[1] = 1.0f / static_cast<float>(td.Height);
++    pc[2] = static_cast<float>(td.Width);
++    pc[3] = static_cast<float>(td.Height);
++    pc[4] = s.threshold;
++    pc[5] = s.softness;
++    pc[6] = night * s.core;
++    pc[7] = night * s.glow;
++    pc[8] = s.radius * static_cast<float>(td.Height);   // halo radius, pixels
++    pc[9] = minZ;
++    pc[10] = (maxZ - minZ) > 1e-6f ? 1.0f / (maxZ - minZ) : 1.0f;
++    pc[11] = 0.0f;
++    d->SetPixelShaderConstantF(dev, 0, pc, 3);
++
++    // Pre-transformed, with D3D9's half-pixel offset so texels land on pixels exactly (as grade.cpp).
++    const float fw = static_cast<float>(td.Width) - 0.5f, fh = static_cast<float>(td.Height) - 0.5f;
++    const QuadVertex q[4] = {
++        { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
++        {  fw,   -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
++        { -0.5f,  fh,   0.0f, 1.0f, 0.0f, 1.0f },
++        {  fw,    fh,   0.0f, 1.0f, 1.0f, 1.0f },
++    };
++    d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(QuadVertex));
++
++    // --- restore ------------------------------------------------------------------------------------
++    for (int i = 0; i < kTouchedCount; ++i)
++        d->SetRenderState(dev, kTouched[i], saved[i]);
++    d->SetTexture(dev, 0, oldTex0);
++    d->SetTexture(dev, 1, oldTex1);
++    d->SetVertexShader(dev, oldVS);
++    d->SetPixelShader(dev, oldPS);
++    d->SetFVF(dev, oldFVF);
++    if (oldDecl)
++        d->SetVertexDeclaration(dev, oldDecl);
++    g_sb->lpVtbl->Apply(g_sb);
++    if (oldTex0) oldTex0->lpVtbl->Release(oldTex0);
++    if (oldTex1) oldTex1->lpVtbl->Release(oldTex1);
++    if (oldVS) oldVS->lpVtbl->Release(oldVS);
++    if (oldPS) oldPS->lpVtbl->Release(oldPS);
++    if (oldDecl) oldDecl->lpVtbl->Release(oldDecl);
++    return true;
++}
++
++void SpellGlowReset()
++{
++    SafeRelease(g_sceneSurf);
++    SafeRelease(g_scene);
++    SafeRelease(g_ps);
++    SafeRelease(g_sb);
++    g_sceneW = g_sceneH = 0;
++    g_sceneFmt = D3DFMT_UNKNOWN;
++    g_failed = false;
++    g_captured = false;
++    g_stretchWarned = false;
++}
++
++// The shaders this pass compiles, for the cache's worker (shadercache.cpp).
++void SpellGlowShaderList()
++{
++    ShaderPrecompile("spellglow", kHlsl, "ps_3_0");
++}
+diff --git a/src/spellglow.h b/src/spellglow.h
+new file mode 100644
+index 0000000..836abab
+--- /dev/null
++++ b/src/spellglow.h
+@@ -0,0 +1,18 @@
++// Spell Glow: spell effects, fires and other bright emissive pixels keep their light at night and get a
++// halo like the lamps. See spellglow.cpp.
++#pragma once
++
++#include <d3d9.h>
++
++// Copy the scene into our texture, before Night Darkness (lampglow.cpp) darkens it. Does nothing by day or
++// with the feature off.
++void SpellGlowCapture(IDirect3DDevice9* dev);
++
++// After LampGlowDraw: add the glowing pixels back, un-darkened and with their halo. True if the pass drew.
++bool SpellGlowDraw(IDirect3DDevice9* dev);
++
++// Before Reset / on the hot reload: drop every D3DPOOL_DEFAULT object.
++void SpellGlowReset();
++
++// For the shader cache's worker: compile the pass's shader ahead of time.
++void SpellGlowShaderList();
