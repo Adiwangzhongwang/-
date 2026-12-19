@@ -1,5 +1,5 @@
-ComfyAtmosphere + Spell Glow / Spell Light patch (based on v0.17.1-alpha)
-========================================================================
+ComfyAtmosphere + Spell Light patch (3D point lights only; based on v0.17.1-alpha)
+================================================================================
 
 Install (same as the official steps; only comfyatmos.dll and comfyatmos.ini are rebuilt):
 1. Close the game.
@@ -8,34 +8,35 @@ Install (same as the official steps; only comfyatmos.dll and comfyatmos.ini are 
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
 
-What it does (night only, needs Volumetric Light / Night Darkness drawing):
-A) Screen glow (spellglow.cpp, [spellglow] threshold/softness/core/glow/radius):
-   copies the scene before Night Darkness; after the darkness and lamps pass, pixels brighter than
-   threshold get their own colour back (x core) plus a halo of their colour over radius.
-B) Point lights in the world (spelllight.cpp, [spellglow] light/lightReach):
-   the same bright pixels are read back as a 64x36 grid, rebuilt to camera-relative world positions from
-   the depth, merged into lights and fed into the lamps pass as kind 2 lights. They light surfaces round
-   them (ground, walls, props) with the lamps' falloff and add glow in the air, like a torch/lamp.
+What it does (3D point lights; the screen-space glow pass is NOT used in this build):
+- At night, Night Darkness darkens the whole world image, spell particles included.
+- Before that, a 64x36 grid is rendered from the un-darkened scene and the world depth. In each cell the
+  brightest emissive sample (over threshold, sky skipped) is rebuilt to a camera-relative world position
+  from the depth + inverse camera view-projection, written to float targets and read back.
+- Cells are merged into clusters (7 yards), eased into a pool of at most 12 held lights (0.4 s fade in/out).
+- lampglow.cpp adds them as kind 2 lights to its lights list; the existing lamps pass then lights the
+  ground, walls and props round the spell with the same falloff/normals/tiling as a torch or a lamp, and
+  adds glow in the air. No additive screen pass and no halo are drawn over the scene.
 
 Settings (comfyatmos.ini section [spellglow], or chat: /atmos spellglow.<key> <value>):
   enabled    = 1      0 = off
   threshold  = 0.58   brightness (0..1) of the un-darkened scene where a pixel counts as spell light
   softness   = 0.22   fade-in width under the threshold
-  core       = 1.2    screen glow: brightness kept of glowing pixels (1 = as the game drew them)
-  glow       = 1.2    screen glow: halo strength
-  radius     = 0.020  screen glow: halo radius as a share of the screen height (0.004..0.2)
-  light      = 0.8    point light strength share (0..4); 0 = screen glow only, no world lighting
-  lightReach = 22     point light reach in yards (4..60)
+  light      = 1.0    point light strength share (0..4); higher = brighter light on surroundings and air
+  lightReach = 24     point light reach in yards (4..60)
 
 Tuning tips:
-- Lighting on the ground too strong / too wide: /atmos spellglow.light 0.5, /atmos spellglow.lightReach 15
-- Walls near Fireball/Consecration barely brighten: /atmos spellglow.light 1.5, lightReach 30
-- Moonlit stone or snow glows by itself: raise threshold to 0.65-0.72
-- Effects not bright enough: /atmos spellglow.core 1.5, /atmos spellglow.glow 1.8
-- Check values: /atmos spellglow ; restart the game to return to comfyatmos.ini values. A value set with
-  /atmos lasts the session; edit comfyatmos.ini to persist.
+- Ground/walls round Fireball or Consecration barely brighten: /atmos spellglow.light 2.0
+  and/or /atmos spellglow.lightReach 32
+- Too strong or washes out the scene: /atmos spellglow.light 0.6, /atmos spellglow.lightReach 16
+- Moonlit stone / snow / water glints become lights by themselves: raise /atmos spellglow.threshold 0.68
+- Nothing lights up: check /atmos spellglow (enabled=1, light>0), night time, Volumetric Light on,
+  Lamps on, and Logs\comfyatmos.log lines starting with "spelllight:" or "lampglow:".
+- Values set with /atmos last for the session; restart the game (comfyatmos.ini applies) or edit the ini.
 
 Limits:
-- The 3D point lights come from the visible bright pixels only (what the camera sees): at most 12 held
-  lights near the camera, positions from the world depth, eased over 0.4 s. An off-screen spell lights
-  nothing until it is in view. Needs [lamps] on (the lamps pass draws them) and Night Darkness active.
+- Lights come only from bright pixels the camera sees; an off-screen spell lights nothing until in view.
+- At most 12 held lights near the camera; very large or many simultaneous effects merge/trim.
+- Needs [lamps] on (its pass draws the lights) and Night Darkness / Volumetric Light drawing.
+- Light positions come from depth: a spell at the ground lights from the ground, Fireball in the air
+  lights from the air. No shadows: light may brighten a wall behind the effect's screen position.
