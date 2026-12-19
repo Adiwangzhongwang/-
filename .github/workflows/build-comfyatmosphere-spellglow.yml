@@ -41,7 +41,10 @@ jobs:
           done
           if [ "$ok" != "1" ]; then echo "::error::clone comfyatmosphere failed"; exit 1; fi
           cd src
+          git config core.autocrlf false
+          git config core.eol lf
           git sparse-checkout set src addon cmake
+          git checkout-index -f -a
           git log -1 --format='%h %ci %s'
 
       - name: Apply Spell Glow patch
