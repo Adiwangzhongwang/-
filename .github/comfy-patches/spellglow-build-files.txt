@@ -1,0 +1,16 @@
+; Spell Glow (2026-12-20): spell effects, fires and other bright emissive pixels keep their light at night
+; and get a halo like the lamps and torches (spellglow.cpp). Night Darkness multiplies the whole world
+; image, particles included, by the night's factor; this pass treats the bright pixels of the scene as
+; lights of their own: a pixel brighter than threshold gets its own colour back (times core x the night's
+; darkness) and every pixel within radius of such a pixel gets a halo of their colour. Only at night: by
+; day and indoors nothing is drawn. Needs Volumetric Light on (as Night Darkness does).
+[spellglow]
+enabled   = 1       ; 0 = off (Spell Glow)
+threshold = 0.58    ; 0..1: un-darkened scene brightness where a pixel counts as spell light. Lower catches
+                    ; more (moonlit stone, snow), higher only the brightest cores
+softness  = 0.22    ; 0.01..1: brightness under the threshold over which its weight eases in
+core      = 1.2     ; 0..4: the glowing pixels' own brightness, times the night's darkness; 1 = as the game
+                    ; drew them before the darkness, above 1 brighter (Spell Core)
+glow      = 1.2     ; 0..4: the halo's strength (Spell Glow)
+radius    = 0.020   ; 0.004..0.2: the halo's radius, as a share of the screen height (Spell Glow Radius)
+
