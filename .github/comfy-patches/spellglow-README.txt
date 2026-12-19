@@ -40,3 +40,14 @@ Limits:
 - Needs [lamps] on (its pass draws the lights) and Night Darkness / Volumetric Light drawing.
 - Light positions come from depth: a spell at the ground lights from the ground, Fireball in the air
   lights from the air. No shadows: light may brighten a wall behind the effect's screen position.
+
+Diagnostic probe (in this build; [spellglow] probe, default 0, draws nothing):
+  Night, open field, stand still:
+    /atmos spellglow.probe 1      start: logs one "spellprobe:" line per new world draw signature
+    cast Fireball once, stand 3 s, cast Consecration once, stand 3 s
+    /atmos spellglow.probe 0      stop
+  Send Logs\comfyatmos.log (the lines starting with "spellprobe:"). Each line: frame, draw kind
+  (DP/IDX/UP/UPIDX), nv, stride, FVF, VS/PS pointers, texture pointer + size/format, blend, z-write,
+  lighting, alpha test, fog, world translation. New signatures appearing on the cast frames identify the
+  spell model draws (patch-P spells\*.M2). Probe is read-only and stops itself after 3600 frames or 400 lines.
+
