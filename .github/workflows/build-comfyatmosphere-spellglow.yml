@@ -51,7 +51,15 @@ jobs:
         shell: bash
         run: |
           cd src
-          git apply --verbose --whitespace=nowarn ../.github/comfy-patches/spellglow.patch
+          if ! git apply --verbose --whitespace=nowarn ../.github/comfy-patches/spellglow.patch; then
+            echo "--- git apply failed; debugging ---"
+            git --version
+            git config --get core.autocrlf || true
+            git config --get core.eol || true
+            git status --short | head -5 || true
+            sed -n '41,48p' CMakeLists.txt | cat -A
+            exit 1
+          fi
           echo "--- verify patch landed ---"
           grep -n "SpellGlowCapture\|SpellGlowDraw\|SpellGlowReset" src/comfyatmos.cpp
           grep -n "spellglow" CMakeLists.txt
