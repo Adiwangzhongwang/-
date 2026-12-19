@@ -30,7 +30,7 @@ jobs:
       - name: Checkout this repo (patch lives here)
         uses: actions/checkout@v4
 
-      - name: Clone ComfyAtmosphere v0.17.1-alpha (sparse: src, addon, cmake)
+      - name: Clone ComfyAtmosphere v0.17.1-alpha (sparse src, addon, cmake)
         shell: bash
         run: |
           ok=0
