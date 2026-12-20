@@ -84,10 +84,12 @@ jobs:
 
       - name: Build, test without a GPU, pack
         shell: powershell
+        working-directory: src
         run: .\scripts\Build-Release.ps1 -CpuTestsOnly
 
       - name: Comment check
         shell: pwsh
+        working-directory: src
         run: python engine/tools/check_comments.py
 
       - name: Upload artifact
@@ -95,6 +97,6 @@ jobs:
         with:
           name: Lumenveil-1.12
           path: |
-            dist/*.zip
-            dist/SHA256SUMS.txt
+            src/dist/*.zip
+            src/dist/SHA256SUMS.txt
           if-no-files-found: error
