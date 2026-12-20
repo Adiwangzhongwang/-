@@ -55,7 +55,8 @@ jobs:
           echo "--- verify overlay ---"
           grep -n "spellglow" CMakeLists.txt
           grep -n "^\[spellglow\]" comfyatmos.ini
-          grep -n "SpellGlowCapture" src/comfyatmos.cpp
+          grep -n "SpellProbeDraw" src/comfyatmos.cpp
+          grep -n "SpellParticleDraw" src/lamps.cpp
 
       - name: Configure (CMake, Win32 / MSVC)
         shell: pwsh
