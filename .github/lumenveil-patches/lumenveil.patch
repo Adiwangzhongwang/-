@@ -11,10 +11,91 @@ index 5b5880a..ea3c93c 100644
      src/cloud_noise.cpp
      src/config.cpp
 diff --git a/engine/src/d3d9_wrap.cpp b/engine/src/d3d9_wrap.cpp
-index d205d50..6cf8753 100644
+index d205d50..25a4585 100644
 --- a/engine/src/d3d9_wrap.cpp
 +++ b/engine/src/d3d9_wrap.cpp
-@@ -1225,6 +1225,14 @@ FogDevice* LatestFogDevice()
+@@ -8,8 +8,52 @@
+ #include "renderer.h"
+ #include "terrain_relief.h"
+ 
++#include <cstring>
++
+ namespace
+ {
++D3dStateProbe g_probeState = {};
++
++void NoteProbeTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX* m)
++{
++    if (!m)
++        return;
++    if (t == D3DTS_VIEW)
++    {
++        std::memcpy(g_probeState.view, m, sizeof(g_probeState.view));
++        ++g_probeState.viewSets;
++    }
++    else if (t == D3DTS_PROJECTION)
++    {
++        std::memcpy(g_probeState.proj, m, sizeof(g_probeState.proj));
++        ++g_probeState.projSets;
++    }
++}
++
++void NoteProbeRenderState(D3DRENDERSTATETYPE s, DWORD v)
++{
++    if (s == D3DRS_FOGCOLOR)
++    {
++        g_probeState.fogColor = v;
++        ++g_probeState.fogSets;
++    }
++    else if (s == D3DRS_FOGSTART)
++    {
++        g_probeState.fogStart = v;
++        ++g_probeState.fogSets;
++    }
++    else if (s == D3DRS_FOGEND)
++    {
++        g_probeState.fogEnd = v;
++        ++g_probeState.fogSets;
++    }
++    else if (s == D3DRS_AMBIENT)
++    {
++        g_probeState.ambient = v;
++        ++g_probeState.fogSets;
++    }
++}
++
+ constexpr D3DFORMAT kIntz = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
+ 
+ constexpr D3DRENDERSTATETYPE kMarkingStencilStates[] = {
+@@ -369,6 +413,7 @@ public:
+     }
+     HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX* m) override
+     {
++        NoteProbeTransform(t, m);
+         if (g_callWatch & kWatchDrawLog)
+             DrawLogTransform(t);
+         return m_real->SetTransform(t, m);
+@@ -383,6 +428,11 @@ public:
+     }
+     HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9* v) override
+     {
++        if (v)
++        {
++            g_probeState.viewport = *v;
++            ++g_probeState.viewportSets;
++        }
+         if (g_callWatch & kWatchDrawLog)
+             DrawLogViewport(v);
+         return m_real->SetViewport(v);
+@@ -398,6 +448,7 @@ public:
+     HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD i, float* p) override { return m_real->GetClipPlane(i, p); }
+     HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE s, DWORD v) override
+     {
++        NoteProbeRenderState(s, v);
+         if (g_callWatch & kWatchDrawLog)
+             DrawLogRenderState(s, v);
+         const int marked = m_water == Water::Marking ? MarkingStencilIndex(s) : -1;
+@@ -1225,6 +1276,20 @@ FogDevice* LatestFogDevice()
      return g_latestFogDevice;
  }
  
@@ -26,18 +107,40 @@ index d205d50..6cf8753 100644
 +    return nullptr;
 +}
 +
++void ReadD3dStateProbe(D3dStateProbe* out)
++{
++    if (out)
++        std::memcpy(out, &g_probeState, sizeof(*out));
++}
++
  bool IsWrapperOf(FogDevice* device, void* gameDevice)
  {
      return device && static_cast<IDirect3DDevice9*>(device) == gameDevice;
 diff --git a/engine/src/d3d9_wrap.h b/engine/src/d3d9_wrap.h
-index 61ce4d7..48d9cbb 100644
+index 61ce4d7..85436c5 100644
 --- a/engine/src/d3d9_wrap.h
 +++ b/engine/src/d3d9_wrap.h
-@@ -20,6 +20,7 @@ void AllowFogOnNewDevices(bool allowedOnNewDevices);
+@@ -20,6 +20,23 @@ void AllowFogOnNewDevices(bool allowedOnNewDevices);
  
  class FogDevice;
  FogDevice* LatestFogDevice();
 +FogDevice* AnyFogDevice();
++
++struct D3dStateProbe
++{
++    float view[16];
++    float proj[16];
++    D3DVIEWPORT9 viewport;
++    DWORD fogColor;
++    DWORD fogStart;
++    DWORD fogEnd;
++    DWORD ambient;
++    unsigned viewSets;
++    unsigned projSets;
++    unsigned viewportSets;
++    unsigned fogSets;
++};
++void ReadD3dStateProbe(D3dStateProbe* out);
  FogDevice* WrapperOrLatestFogDevice(void* gameDevice);
  bool IsWrapperOf(FogDevice* device, void* gameDevice);
  IDirect3DDevice9* RealDevice(FogDevice* device);
