@@ -1,0 +1,100 @@
+name: build-lumenveil
+
+# 在云端编译 Lumenveil（WoW 3.3.5a 图形模组，C++ / Direct3D 9）的 1.12 移植分支。
+#
+# 做法和 build-comfyatmosphere-spellglow 一致：本仓库只放工作流和补丁，
+# 构建时克隆上游 lumenveil/Lumenveil，再叠加 .github/lumenveil-patches/ 下的改动。
+#
+# 用法：
+#   1. 把改动放在：
+#        .github/lumenveil-patches/files.zip   <- 新增/替换的源文件（可选）
+#        .github/lumenveil-patches/lumenveil.patch <- 对已有文件的补丁（可选）
+#   2. push 本工作流或补丁目录，或 Actions -> build-lumenveil -> Run workflow
+#   3. 在运行页面底部下载 artifact：Lumenveil-1.12
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Lumenveil 上游 commit/tag（默认固定到 0.1.1 的 8e9a74e）"
+        default: "8e9a74e"
+  push:
+    paths:
+      - '.github/workflows/build-lumenveil.yml'
+      - '.github/lumenveil-patches/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout this repo (workflow + patches live here)
+        uses: actions/checkout@v4
+
+      - name: Clone Lumenveil upstream
+        shell: bash
+        run: |
+          set -e
+          REF="${{ github.event.inputs.ref || '8e9a74e' }}"
+          ok=0
+          for i in 1 2 3 4 5; do
+            rm -rf src
+            if git -c core.autocrlf=false -c http.version=HTTP/1.1 clone --filter=blob:none https://github.com/lumenveil/Lumenveil.git src; then ok=1; break; fi
+            echo "clone failed, retry $i"; sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "::error::clone lumenveil failed"; exit 1; fi
+          cd src
+          git config core.autocrlf false
+          git config core.eol lf
+          if ! git checkout --detach "$REF" 2>/dev/null; then
+            git fetch --depth 1 origin "$REF"
+            git checkout --detach FETCH_HEAD
+          fi
+          git log -1 --format='%h %ci %s'
+
+      - name: Overlay new files (optional)
+        shell: bash
+        run: |
+          set -e
+          if [ -f .github/lumenveil-patches/files.zip ]; then
+            cd src
+            python -m zipfile -e ../.github/lumenveil-patches/files.zip .
+            echo "overlay applied"
+            git status --short | head -40
+          else
+            echo "no files.zip, skipped"
+          fi
+
+      - name: Apply patch (optional)
+        shell: bash
+        run: |
+          set -e
+          if [ -f .github/lumenveil-patches/lumenveil.patch ]; then
+            cd src
+            git apply --verbose --whitespace=nowarn ../.github/lumenveil-patches/lumenveil.patch
+            echo "--- patch landed ---"
+            git status --short | head -60
+          else
+            echo "no lumenveil.patch, skipped"
+          fi
+
+      - name: Build, test without a GPU, pack
+        shell: powershell
+        run: .\scripts\Build-Release.ps1 -CpuTestsOnly
+
+      - name: Comment check
+        shell: pwsh
+        run: python engine/tools/check_comments.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumenveil-1.12
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
