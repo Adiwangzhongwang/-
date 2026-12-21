@@ -1,0 +1,88 @@
+name: build-comfyatmosphere-spellabove
+
+# Builds ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere v0.17.1-alpha) with the
+# Spell Above patch (.github/comfy-patches/spellabove-files.zip).
+#
+# What the patch adds: Night Darkness (lampglow.cpp) multiplies the whole world image, spell effects
+# included, so spell effects look dim at night. The patch keeps the spell effect draws of the world
+# (spellabove.cpp + spelltex.cpp: spell model textures and vertex counts baked in) and draws them again
+# after the mod's passes (darkness, lamps, rays, beacons, saturation), before the UI, against the world's
+# depth. Tuned in [spellabove] in comfyatmos.ini.
+#
+# Usage:
+#   1. keep this repo public
+#   2. files needed:
+#        .github/workflows/build-comfyatmosphere-spellabove.yml   <- this file
+#        .github/comfy-patches/spellabove-files.zip               <- the overlay files
+#        .github/comfy-patches/spellabove-README.txt              <- packaged as README-spellabove.txt
+#   3. Actions -> build-comfyatmosphere-spellabove -> Run workflow
+#   4. download artifact comfyatmos-spellabove.zip from the run page
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout this repo (patch lives here)
+        uses: actions/checkout@v4
+
+      - name: Clone ComfyAtmosphere v0.17.1-alpha (sparse src, addon, cmake)
+        shell: bash
+        run: |
+          ok=0
+          for i in 1 2 3 4 5; do
+            rm -rf src
+            if git -c core.autocrlf=false -c http.version=HTTP/1.1 clone --branch v0.17.1-alpha --depth 1 --filter=blob:none --sparse https://github.com/aloofbit/comfyatmosphere.git src; then ok=1; break; fi
+            echo "clone failed, retry $i"; sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "::error::clone comfyatmosphere failed"; exit 1; fi
+          cd src
+          git config core.autocrlf false
+          git config core.eol lf
+          git sparse-checkout set src addon cmake
+          git checkout-index -f -a
+          git log -1 --format='%h %ci %s'
+
+      - name: Overlay Spell Above files
+        shell: bash
+        run: |
+          cd src
+          python -m zipfile -e ../.github/comfy-patches/spellabove-files.zip .
+          echo "--- verify overlay ---"
+          grep -n "spellabove" CMakeLists.txt
+          grep -n "^\[spellabove\]" comfyatmos.ini
+          grep -n "SpellAboveReplay" src/comfyatmos.cpp
+          grep -n "SpellAboveNoteDrawVB" src/comfyatmos.cpp
+
+      - name: Configure (CMake, Win32 / MSVC)
+        shell: pwsh
+        run: |
+          cmake -S src -B build -A Win32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build (Release)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -e
+          ls -l src/comfyatmos.dll
+          rm -rf dist && mkdir -p dist
+          cp src/comfyatmos.dll dist/
+          cp src/comfyatmos.ini dist/
+          cp -r src/addon/ComfyAtmosphere dist/ComfyAtmosphere
+          cp .github/comfy-patches/spellabove-README.txt dist/README-spellabove.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: comfyatmos-spellabove
+          path: dist
