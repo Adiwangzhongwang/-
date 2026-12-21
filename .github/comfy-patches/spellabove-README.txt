@@ -2,15 +2,25 @@
 ;
 ; Night Darkness (lampglow.cpp) multiplies the whole world image, the spell effects the game drew into it
 ; included, so at night every spell looks as dim as the ground. This keeps the spell effect draws of the
-; world (an M2 model whose texture and vertex count match a spell model in spelltex.cpp, or a fixed-function
-; particle, ground field such as Consecration, or ribbon with a spell texture) as the game makes them, and
-; draws them once more after the night's darkness, the lamps, the rays, the beacons and the saturation, just
-; before the UI, against the world's depth. Additive particles add their full brightness over the darkened
-; scene; models and blended quads cover the darkened pixels with the game's own colour. By day, indoors and
-; in debug views Night Darkness does not draw and nothing is replayed. Needs Volumetric Light on (as Night
-; Darkness does).
+; world as the game makes them and draws them once more after the night's darkness, the lamps, the rays,
+; the beacons and the saturation, just before the UI, against the world's depth. Two tracks:
+;
+;   ff      fixed-function particles, ground fields (Consecration, ...) and ribbons: no shader, the first
+;           texture is one of the client's spell textures; kept up to maxDraws a frame
+;   models  models (the M2 spell views, with M2UsePixelShaders the client's own pixel shader): the vertex
+;           shader, the pixel shader and all the pixel shader's float constants are kept with the geometry
+;           and bound again for the replay; the texture must be a spell texture and the vertex count one
+;           of the spell views using it; kept up to maxModels a frame, counted apart so models never take
+;           the particles' places
+;
+; Additive particles add their full brightness over the darkened scene; models and blended quads cover the
+; darkened pixels with the game's own colour. By day, indoors and in debug views Night Darkness does not
+; draw and nothing is replayed. Needs Volumetric Light on (as Night Darkness does).
+; enabled = 0 leaves the game exactly as without this patch.
 [spellabove]
-enabled  = 1   ; 0 = off: spell effects stay under the night layer (Spell Above)
-ff       = 1   ; 1 = also the fixed-function particles, ground fields (Consecration, ...) and ribbons; 0 = models only
-log      = 1   ; a summary line in comfyatmos.log every few seconds: seen, captured, replayed, texture names
-maxDraws = 256 ; 1..256: most spell draws kept and replayed in one frame
+enabled   = 1   ; 0 = off (stock mod), 1 = spell effects over the night layer (Spell Above)
+ff        = 1   ; 1 = fixed-function particles, ground fields and ribbons (track A)
+models    = 1   ; 1 = models with a vertex and/or pixel shader (track B)
+log       = 1   ; a summary line in comfyatmos.log every few seconds: seen, captured, replayed, texture names
+maxDraws  = 256 ; 1..256: most fixed-function draws kept in one frame
+maxModels = 256 ; 1..512: most model draws kept in one frame
