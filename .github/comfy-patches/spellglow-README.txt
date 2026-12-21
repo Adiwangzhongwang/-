@@ -8,6 +8,16 @@ Install:
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
 
+What changed in v8.1 (2026-12-21 15:xx):
+- Spell texture cache fixed (spelltex.cpp SpellTexIndex): a LockRect that failed because the client was updating an
+  animated texture (the fire's moltenrock among them) no longer caches a miss for that texture pointer; the hash
+  is retried next frame. A cached miss was why the fireball's light could stop for good after a while (it was not
+  Ice Armour itself: the armour light was already gone, the fireball texture had been marked "not a spell").
+  Entries also remember width/height/format and are re-hashed if the pointer is reused by another texture.
+- Consecration's ground field lights only its disc: five lights (middle + four at 0.52 R) each with their own
+  reach (0.62 R + 0.6 yards, capped at lightReach) instead of a 3 x 3 grid on the bounding square with the full
+  24-yard reach, which lit a ring of ground around the lava.
+
 What changed in v8 (2026-12-21):
 - Table rebuilt for spell EFFECTS only: models of persistent unit effects are out (names with state, aura,
   armor, blessing, sealof, innerfire, aspect, totem, besides food/drink/potion/spellobject/tankard/wrench/
