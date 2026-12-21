@@ -37,20 +37,21 @@
 ; texture cache is keyed on an id stamped into each texture object (SetPrivateData), not on its address:
 ; the client unloads a spell's model between casts and DXVK reuses the freed address for the next texture,
 ; so a fireball missile texture that landed on an address once seen as "not a spell" stayed unrecognised
-; (the bolt went dark after frost spells until a relog). v14 tried to watch
-; texture writes by swapping DXVK's COM vtables for copies; that crashed the client on load (DXVK's
-; vtables carry type information before and after the interface's slots, so a copy is truncated). v15
-; drops the hooks and fixes the stale cache without them: (A) a mesh draw whose vertex count does not
-; match the cached texture forces a re-hash of that object at once (SpellTexRecheck: one read-only
-; LockRect, at most every 0.25 s per object, bounded by the same lock budget) and the draw is kept if the
-; new hash names a spell texture that fits it; (B) every accepted cache entry is re-hashed once a second
-; when it is looked up (kTtlSec), so a picture replaced in an object without any mismatch being seen -
-; e.g. particle textures, which have no vertex count to check - is corrected within a second. The strict
-; vertex-count gate stays. The spell light also falls back to the model's vertex-buffer vertex count
-; when (hash, verts) is unknown (108/116/20 lightning bolt, 187/16 frostbolt, 98 shadow bolt, 43/51
-; fireball, 27/54/81/8 arcane) as a second safety net. DeathCoil_Missile's remaining batch (ammo
-; blue_glow2 at 98 vertices) and its gradient64ba particle emitter are registered as shadow lights too.
-; The 3 s summary ends with "rehashes N" and "model misses this window" (name x count, nv, vb). The orb's place is the model origin in clip space (first bone c31..c33.w
+; (the bolt went dark after frost spells until a relog). v15 replaced the
+; v14 vtable hooks with a forced re-hash on a vertex-count mismatch plus a one-second re-hash of accepted
+; texture entries. v16 identifies spell models by their GEOMETRY instead of their texture: the bound
+; vertex buffer holds the model's own vertex array (never rewritten), so spellgeo.cpp bakes an FNV-1a 64
+; hash of the positions of every Spells\*.m2 in the client's MPQs (highest patch wins; 48-byte M2
+; vertices, position first; 465 models), and spellabove.cpp hashes the first 12 bytes of each vertex of
+; the bound buffer (one read-only Lock per vertex buffer object, cached on an id stamped with
+; SetPrivateData) and looks it up. A geometry match keeps the model draw above the night layer whatever
+; the texture object holds, and the fingerprint's family (wrath, fire, frost, arcane, shadow, lightning)
+; lights the orb - the light no longer depends on the texture hash at all. Texture hash + vertex count
+; (and the vertex-count fallback in spelllight.cpp) remain only as a fallback for draws without a
+; geometry identity. DeathCoil_Missile's remaining batch (ammo blue_glow2 at 98 vertices) and its
+; gradient64ba particle emitter are registered as shadow lights too. Logs: "spellabove: geometry <name>:
+; vb N verts, stride S, hash 0x..." once per model, "first model (geometry) ..." once per kept model,
+; and the 3 s summary adds "geo kept N vb hashes N vb lock fails N". The orb's place is the model origin in clip space (first bone c31..c33.w
 ; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
 ; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
 ; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
