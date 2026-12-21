@@ -1,4 +1,4 @@
-ComfyAtmosphere + Spell Light patch (v8: spell EFFECT models only + fixed-function field/ribbon)
+ComfyAtmosphere + Spell Light patch (v8.4: spell EFFECT models only + fixed-function field/ribbon)
 ==============================================================================================
 
 Install:
@@ -7,6 +7,22 @@ Install:
 3. dlls.txt must contain a line: comfyatmos.dll  (remove comfyfog/comfygrass/comfytime if present).
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
+
+What changed in v8.4 (2026-12-21 16:xx):
+- THE FRAME RATE COLLAPSE OF v8.1..v8.3 FOUND AND FIXED: not the vertex buffer at all. SpellTexIndex (the
+  per-draw spell texture cache) stored the texture format in an unsigned char, but a D3D9 format code is a
+  full DWORD (DXT1 = 0x31545844). The cache check compared the truncated byte with the full format, so it
+  NEVER matched a DXT texture: from v8.1 on, every DXT draw in the world locked its texture again, every
+  frame (LockRect on a texture the GPU is using = the driver copies it back and waits), roughly 400-500 times
+  a frame -> 144 fps down to 5.5 from the moment the world loads, casting or not, and it also kept the
+  fireball/hand lights from working (the cache never hit). The format is stored whole now (unsigned int) and
+  the cache hits.
+- Also: a texture whose size/format is not one any spell texture has is never locked; a model draw whose
+  vertex count is not one a spell view has is skipped before any texture lookup; LockRect hashing is capped
+  to 2 ms per frame (a texture that does not get its turn is looked at next frame); a failed LockRect (busy
+  texture) is retried after 0.15 s instead of never being remembered.
+- The 3 s summary line now ends with "tex calls N hits N locks N fails N skips N M ms" so the cost is visible:
+  after warm-up it should read locks 0, skips 0, ~0 ms.
 
 What changed in v8.3 (2026-12-21 15:xx):
 - The frame rate collapse was the vertex-buffer lock itself: Consecration's field is drawn ~4 tiles per frame
