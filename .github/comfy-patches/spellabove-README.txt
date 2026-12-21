@@ -21,7 +21,9 @@
 ; world is drawn into an off-screen target and the back buffer's own (empty) depth can be bound by then,
 ; which rejected every replayed draw. Without a world depth the test is turned off (no depth bound).
 ; probe = 1 reads the back buffer back every 3 s before and after the replay and logs how many samples it
-; changed; 2 also draws a plain additive test quad after the replay.
+; changed, logs every blended world draw whose texture is not in the spell table once ("unknown tex": hash,
+; size, average colour, draw state) and every shader draw the table rejects ("vs reject"); 2 also draws a
+; plain additive test quad after the replay.
 ; enabled = 0 leaves the game exactly as without this patch.
 [spellabove]
 enabled   = 1   ; 0 = off (stock mod), 1 = spell effects over the night layer (Spell Above)
@@ -30,4 +32,4 @@ models    = 1   ; 1 = models with a vertex and/or pixel shader (track B)
 log       = 1   ; a summary line in comfyatmos.log every few seconds: seen, captured, replayed, texture names
 maxDraws  = 256 ; 1..256: most fixed-function draws kept in one frame
 maxModels = 256 ; 1..512: most model draws kept in one frame
-probe     = 0   ; 0 = off; 1 = read back the back buffer before/after the replay; 2 = also the test quad
+probe     = 0   ; 0 = off; 1 = back buffer read-back, log unknown textures and rejected shader draws; 2 = + test quad
