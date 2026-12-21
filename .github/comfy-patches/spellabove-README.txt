@@ -37,19 +37,20 @@
 ; texture cache is keyed on an id stamped into each texture object (SetPrivateData), not on its address:
 ; the client unloads a spell's model between casts and DXVK reuses the freed address for the next texture,
 ; so a fireball missile texture that landed on an address once seen as "not a spell" stayed unrecognised
-; (the bolt went dark after frost spells until a relog). v14: an object's id names the object, not the
-; picture in it: the client also reuses one texture object for a different BLP of the same size and
-; format (it locks the texture and writes the new top mip into it), and the id-keyed cache then answered
-; with the previous picture's index (DeathCoil_Missile's skull batch read as Wrath's lightningball_green,
-; its purple_glow batch as cyan_glow3, lightningball as crackedground: the shadow bolt's missile and the
-; lightning bolt's orb lost their light, and the frostbolt's ice3b_b could come back as another 64x64
-; DXT5 texture). Now every texture object we see has its vtable swapped for a copy whose LockRect /
-; UnlockRect (and the surfaces handed out by GetSurfaceLevel) drop the cache entry when the client
-; writes to it, so the next draw hashes the object again; accepted entries are also re-hashed once a
-; second, and a mesh draw whose vertex count does not match the cached texture asks for a re-hash at
-; once. DeathCoil_Missile's remaining batch (ammo blue_glow2 at 98 vertices) and its gradient64ba
-; particle emitter are registered as shadow lights too. The 3 s summary now ends with "reloads N"
-; (texture writes that dropped a cache entry) and "model misses this window" (name x count, nv, vb). The orb's place is the model origin in clip space (first bone c31..c33.w
+; (the bolt went dark after frost spells until a relog). v14 tried to watch
+; texture writes by swapping DXVK's COM vtables for copies; that crashed the client on load (DXVK's
+; vtables carry type information before and after the interface's slots, so a copy is truncated). v15
+; drops the hooks and fixes the stale cache without them: (A) a mesh draw whose vertex count does not
+; match the cached texture forces a re-hash of that object at once (SpellTexRecheck: one read-only
+; LockRect, at most every 0.25 s per object, bounded by the same lock budget) and the draw is kept if the
+; new hash names a spell texture that fits it; (B) every accepted cache entry is re-hashed once a second
+; when it is looked up (kTtlSec), so a picture replaced in an object without any mismatch being seen -
+; e.g. particle textures, which have no vertex count to check - is corrected within a second. The strict
+; vertex-count gate stays. The spell light also falls back to the model's vertex-buffer vertex count
+; when (hash, verts) is unknown (108/116/20 lightning bolt, 187/16 frostbolt, 98 shadow bolt, 43/51
+; fireball, 27/54/81/8 arcane) as a second safety net. DeathCoil_Missile's remaining batch (ammo
+; blue_glow2 at 98 vertices) and its gradient64ba particle emitter are registered as shadow lights too.
+; The 3 s summary ends with "rehashes N" and "model misses this window" (name x count, nv, vb). The orb's place is the model origin in clip space (first bone c31..c33.w
 ; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
 ; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
 ; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
