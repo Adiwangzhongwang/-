@@ -20,10 +20,13 @@
 ; DepthWorldSurface), not against whatever depth the client has bound by the UI: with anti-aliasing off the
 ; world is drawn into an off-screen target and the back buffer's own (empty) depth can be bound by then,
 ; which rejected every replayed draw. Without a world depth the test is turned off (no depth bound).
-; The client's channel beams (Drain Life, Mind Flay, Health Funnel, ...) are not M2 spell models: the client
-; draws them as its own strips with the ten Textures\SpellChainEffects\*.blp textures, which are in the
-; texture table now (chain_* entries, HealBeam was already there as healbeam); any vertex count is accepted
-; for these ten textures, since a chain's vertex count follows its length and segments.
+; Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb while it is cast (in the
+; hand) and in flight, drawn through lampglow.cpp's fog glow and surface light passes (so it also lights
+; the ground, walls and models near it). Wrath first: the orb mesh's texture lightningball_green marks the
+; precast hand model and the missile model, and the orb's place is the first bone's translation in the
+; model's vertex-shader constants (c31.w, c32.w, c33.w, camera-relative yards). Tuned by light, lightGlow
+; (%), lightSurface (%) and lightReach (yards) in [spellabove]; other missile spells are added by their
+; orb texture's hash in spelllight.cpp's table.
 ; probe = 1 reads the back buffer back every 3 s before and after the replay and logs how many samples it
 ; changed, and logs every blended world draw whose texture is not in the spell table once ("unknown tex":
 ; hash, size, average colour, draw state); 2 also draws a plain additive test quad after the replay.
@@ -36,3 +39,7 @@ log       = 1   ; a summary line in comfyatmos.log every few seconds: seen, capt
 maxDraws  = 256 ; 1..256: most fixed-function draws kept in one frame
 maxModels = 256 ; 1..512: most model draws kept in one frame
 probe     = 0   ; 0 = off; 1 = back buffer read-back and log unknown textures; 2 = + test quad
+light     = 1   ; 1 = spell orb lights
+lightGlow = 100 ; % brightness of their glow in the air (0..400)
+lightSurface = 100 ; % brightness of their light on surfaces near them (0..400)
+lightReach = 5  ; yards a spell light reaches (0 = each spell's own)
