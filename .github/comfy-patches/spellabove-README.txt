@@ -25,10 +25,12 @@
 ; the ground, walls and models near it). Spells: Wrath; Fireball, Pyroblast, Frostbolt, Arcane Missiles;
 ; Shadow Bolt, Soul Fire, Death Coil; Lightning Bolt (each in its own orb colour, from the bright texels
 ; of the orb's textures). A mesh draw is named by its spell texture AND its model vertex count together
-; (textures are shared by many models): e.g. ribbonne1_red2 at 51 vertices is Fireball / Pyroblast but
-; not Fireball_Missile_High (Flame Shock); purple_glow at 27/54/81/108 vertices is Arcane_Missile_Lvl1..4
-; but not the hunter arrows. Fireball's casting hand is an emitter-only model: its flamelicksmall
-; particles light the hand. The orb's place is the model origin in clip space (first bone c31..c33.w
+; (textures are shared by many models): e.g. moltenrock at 43 vertices is the client's patch-P Fireball /
+; Pyroblast missile (model.MPQ's are 51), lightningball at 108 vertices is patch-P's Lightning
+; PreCast Low Hand, shockwave10 at 16 vertices is the mesh quads of Ice_Precast_Low_Hand / Ice_Cast_Low_Hand
+; (their snowflake3, snowflake and genericglow5 are particle emitters only); purple_glow at 27/54/81/108
+; vertices is Arcane_Missile_Lvl1..4 but not the hunter arrows. Fireball's casting hand is an emitter-only
+; model: its flamelicksmall particles light the hand. The orb's place is the model origin in clip space (first bone c31..c33.w
 ; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
 ; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
 ; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
