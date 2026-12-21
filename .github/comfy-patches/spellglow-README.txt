@@ -1,4 +1,4 @@
-ComfyAtmosphere + Spell Light patch (v7: 3D point lights from spell MODEL draws; surfaces only)
+ComfyAtmosphere + Spell Light patch (v8: spell EFFECT models only + fixed-function field/ribbon)
 ==============================================================================================
 
 Install:
@@ -7,6 +7,20 @@ Install:
 3. dlls.txt must contain a line: comfyatmos.dll  (remove comfyfog/comfygrass/comfytime if present).
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
+
+What changed in v8 (2026-12-21):
+- Table rebuilt for spell EFFECTS only: models of persistent unit effects are out (names with state, aura,
+  armor, blessing, sealof, innerfire, aspect, totem, besides food/drink/potion/spellobject/tankard/wrench/
+  item...): 391 textures, 961 pairs, 378 of 634 effect models. Ice Armour, Inner Fire, Fear, seals, auras no
+  longer make a light that burns at the character all the time and crowded the light pool (after Ice Armour
+  the fireball's light was dropped while the armour's blue light took its slot).
+- A narrow fixed-function path for two spell-effect textures only (lamps.cpp SpellFieldDraw):
+  lavagroundholy (Consecration's lava field, a 225-vertex mesh): its whole footprint is lit by a 3 x 3 grid of
+  lights; ribbonne1_red2 (Drain Life's beam ribbon): three lights along the two farthest vertices.
+  Vertices with an identity world matrix are view-space (turned by the view rotation); otherwise the world
+  matrix places them. Every other fixed-function draw (particles: snow, sparks, dust) is still ignored.
+- First sight of each field/ribbon logs one line: "spelllight: field <name> nv N at (..) rel (..) span (..)
+  player (..) cam (..)" for checking the placement.
 
 What it does (v7):
 - Spell lights come from the client's spell MODEL draws only (lamps.cpp SpellParticleDraw): a world draw with a
