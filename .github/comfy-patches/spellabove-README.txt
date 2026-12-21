@@ -30,7 +30,14 @@
 ; PreCast Low Hand, shockwave10 at 16 vertices is the mesh quads of Ice_Precast_Low_Hand / Ice_Cast_Low_Hand
 ; (their snowflake3, snowflake and genericglow5 are particle emitters only); purple_glow at 27/54/81/108
 ; vertices is Arcane_Missile_Lvl1..4 but not the hunter arrows. Fireball's casting hand is an emitter-only
-; model: its flamelicksmall particles light the hand. The orb's place is the model origin in clip space (first bone c31..c33.w
+; model: its flamelicksmall particles light the hand. Shadow Bolt's hand is the emitter-only
+; Shadow_Precast_*_Hand: its fire1a2 particles (a dark texture, no bright texel) light the hand in the
+; shadow colour; DeathCoil_Missile is drawn in several batches, each with its own texture (purple_glow2,
+; skull, gradient64ba, purple_glow) at 98 vertices, and any of them lights the flying bolt. v13: the
+; texture cache is keyed on an id stamped into each texture object (SetPrivateData), not on its address:
+; the client unloads a spell's model between casts and DXVK reuses the freed address for the next texture,
+; so a fireball missile texture that landed on an address once seen as "not a spell" stayed unrecognised
+; (the bolt went dark after frost spells until a relog). The orb's place is the model origin in clip space (first bone c31..c33.w
 ; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
 ; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
 ; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
