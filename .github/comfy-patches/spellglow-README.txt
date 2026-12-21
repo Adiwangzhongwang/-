@@ -8,6 +8,17 @@ Install:
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
 
+What changed in v8.2 (2026-12-21 15:xx):
+- Fixed the v8.1 frame rate collapse (144 -> 10 fps) and the scattered field pools: the Consecration ground field
+  is drawn fixed-function in several tiles (36 / 288 vertices) from the client's big dynamic vertex buffer, and
+  v8.1 locked that buffer for every tile every frame (pipeline stall) and lit every tile separately.
+  Now the vertices are read in a 0.12 s burst once every 1.5 s (all tiles of a frame are merged into one
+  footprint), and the field is lit as one disc: five lights (middle + four at 0.52 R), reach 0.62 R + 0.6 yards
+  (capped at lightReach), colour x 2.2. The lights are cached and re-added each frame from memory - no lock in
+  between. Drain Life's ribbon is read at most every 0.2 s (three lights along its farthest vertices).
+- The field log line now prints the merged footprint: "spelllight: field lavagroundholy nv N at (..) rel (..)
+  span (sx sy) R r reach r nl n player (..) cam (..)".
+
 What changed in v8.1 (2026-12-21 15:xx):
 - Spell texture cache fixed (spelltex.cpp SpellTexIndex): a LockRect that failed because the client was updating an
   animated texture (the fire's moltenrock among them) no longer caches a miss for that texture pointer; the hash
