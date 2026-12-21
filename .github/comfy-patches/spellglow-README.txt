@@ -1,4 +1,4 @@
-ComfyAtmosphere + Spell Light patch (v8.4: spell EFFECT models only + fixed-function field/ribbon)
+ComfyAtmosphere + Spell Light patch (v8.5: spell EFFECT models only + fixed-function field/ribbon)
 ==============================================================================================
 
 Install:
@@ -7,6 +7,20 @@ Install:
 3. dlls.txt must contain a line: comfyatmos.dll  (remove comfyfog/comfygrass/comfytime if present).
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
+
+What changed in v8.5 (2026-12-21 16:xx):
+- Back on the v8 way for the fixed-function field and ribbon: the vertices are read as each draw is seen (no
+  burst, no cached footprint): Consecration's tiles merge into one footprint and light the disc with five lights
+  (middle + four at 0.52 R, reach 0.62 R + 0.6 yards, capped at lightReach, colour x 2.2); Drain Life's ribbon
+  gets three lights along its two farthest vertices. The v8.4 texture guards stay (2 ms/frame lock budget,
+  vertex-count and size pre-check, failed LockRect retried after 0.15 s) - the lock budget never binds once the
+  textures are cached.
+- Fixed v8.4's own bug: spelltex.cpp packed the D3DFORMAT FourCC into the (w,h,format) key where the table has
+  the small codes 0/1/7, so every spell texture was rejected (accepted 0, no light at all). Mapped properly now.
+  Fireball's missile (43-vertex model; moltenrock, t_vfx_fire_anim02_64, red_glow3, lensflare1) is recognised
+  by the same rule as Wrath's missile (116-vertex model; lightningball_green), and its light rides its bones.
+- Frame rate: the v8.4 fix stands (the format truncation in the texture cache was the whole v8.1..v8.3 5 fps
+  collapse); the 3 s summary line ends with "tex calls/hits/locks/fails/skips ms" and should show locks 0.
 
 What changed in v8.4 (2026-12-21 16:xx):
 - THE FRAME RATE COLLAPSE OF v8.1..v8.3 FOUND AND FIXED: not the vertex buffer at all. SpellTexIndex (the
