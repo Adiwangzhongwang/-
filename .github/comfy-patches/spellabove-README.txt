@@ -23,10 +23,12 @@
 ; Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb while it is cast (in the
 ; hand) and in flight, drawn through lampglow.cpp's fog glow and surface light passes (so it also lights
 ; the ground, walls and models near it). Wrath first: the orb mesh's texture lightningball_green marks the
-; precast hand model and the missile model, and the orb's place is the first bone's translation in the
-; model's vertex-shader constants (c31.w, c32.w, c33.w, camera-relative yards). Tuned by light, lightGlow
-; (%), lightSurface (%) and lightReach (yards) in [spellabove]; other missile spells are added by their
-; orb texture's hash in spelllight.cpp's table.
+; precast hand model and the missile model. The orb's place is the model origin in clip space (first bone
+; c31..c33.w times c2..c5) through inverse(camera view-projection): spell models carry the view in their
+; bones and only the projection in c2..c5, so the bone translation is view space, not world. Tuned by
+; light, lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove]; other missile spells are
+; added by their orb texture's hash in spelllight.cpp's table. A held light eases and fades in/out, and
+; lights the surfaces with a soft N.L (gCol.a) so the ground under the orb lights too.
 ; probe = 1 reads the back buffer back every 3 s before and after the replay and logs how many samples it
 ; changed, and logs every blended world draw whose texture is not in the spell table once ("unknown tex":
 ; hash, size, average colour, draw state); 2 also draws a plain additive test quad after the replay.
@@ -42,4 +44,4 @@ probe     = 0   ; 0 = off; 1 = back buffer read-back and log unknown textures; 2
 light     = 1   ; 1 = spell orb lights
 lightGlow = 100 ; % brightness of their glow in the air (0..400)
 lightSurface = 100 ; % brightness of their light on surfaces near them (0..400)
-lightReach = 5  ; yards a spell light reaches (0 = each spell's own)
+lightReach = 24 ; yards a spell light reaches (0 = each spell's own, 1..60)
