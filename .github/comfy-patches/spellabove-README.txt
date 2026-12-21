@@ -22,13 +22,18 @@
 ; which rejected every replayed draw. Without a world depth the test is turned off (no depth bound).
 ; Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb while it is cast (in the
 ; hand) and in flight, drawn through lampglow.cpp's fog glow and surface light passes (so it also lights
-; the ground, walls and models near it). Wrath first: the orb mesh's texture lightningball_green marks the
-; precast hand model and the missile model. The orb's place is the model origin in clip space (first bone
-; c31..c33.w times c2..c5) through inverse(camera view-projection): spell models carry the view in their
-; bones and only the projection in c2..c5, so the bone translation is view space, not world. Tuned by
-; light, lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove]; other missile spells are
-; added by their orb texture's hash in spelllight.cpp's table. A held light eases and fades in/out, and
-; lights the surfaces with a soft N.L (gCol.a) so the ground under the orb lights too.
+; the ground, walls and models near it). Spells: Wrath; Fireball, Pyroblast, Frostbolt, Arcane Missiles;
+; Shadow Bolt, Soul Fire, Death Coil; Lightning Bolt (each in its own orb colour, from the bright texels
+; of the orb's textures). A mesh draw is named by its spell texture AND its model vertex count together
+; (textures are shared by many models): e.g. ribbonne1_red2 at 51 vertices is Fireball / Pyroblast but
+; not Fireball_Missile_High (Flame Shock); purple_glow at 27/54/81/108 vertices is Arcane_Missile_Lvl1..4
+; but not the hunter arrows. Fireball's casting hand is an emitter-only model: its flamelicksmall
+; particles light the hand. The orb's place is the model origin in clip space (first bone c31..c33.w
+; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
+; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
+; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
+; spells are added by texture hash + vertex count in spelllight.cpp's tables. A held light eases and
+; fades in/out, and lights the surfaces with a soft N.L (gCol.a) so the ground under the orb lights too.
 ; probe = 1 reads the back buffer back every 3 s before and after the replay and logs how many samples it
 ; changed, and logs every blended world draw whose texture is not in the spell table once ("unknown tex":
 ; hash, size, average colour, draw state); 2 also draws a plain additive test quad after the replay.
@@ -42,6 +47,6 @@ maxDraws  = 256 ; 1..256: most fixed-function draws kept in one frame
 maxModels = 256 ; 1..512: most model draws kept in one frame
 probe     = 0   ; 0 = off; 1 = back buffer read-back and log unknown textures; 2 = + test quad
 light     = 1   ; 1 = spell orb lights
-lightGlow = 100 ; % brightness of their glow in the air (0..400)
-lightSurface = 100 ; % brightness of their light on surfaces near them (0..400)
-lightReach = 24 ; yards a spell light reaches (0 = each spell's own, 1..60)
+lightGlow = 20 ; % brightness of their glow in the air (0..400)
+lightSurface = 15 ; % brightness of their light on surfaces near them (0..400)
+lightReach = 10 ; yards a spell light reaches (0 = each spell's own, 1..60)
