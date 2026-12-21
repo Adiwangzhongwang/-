@@ -8,6 +8,17 @@ Install:
 4. Copy the ComfyAtmosphere folder into Interface\AddOns (overwrite the old folder).
 5. Start the game with VanillaFixes.exe.
 
+What changed in v8.3 (2026-12-21 15:xx):
+- The frame rate collapse was the vertex-buffer lock itself: Consecration's field is drawn ~4 tiles per frame
+  and locking the client's dynamic vertex buffer for them cost tens of milliseconds each (v8.2 still read 0.12 s
+  in every 1.5 s -> 14 fps). v8.3 reads the vertices only in the first 0.08 s of a cast, at most 6 reads, and
+  never again while that field lasts; the lights are cached. The 3 s summary now prints "field reads N M ms".
+- The field's placement was wrong (it sat ~16 yards off the caster: the vertices had been turned by the view
+  rotation as if they were view-space quads). v8.3 tries both readings - camera-relative world (A) and view
+  space (B) - and takes the one whose middle is nearer the player (the caster of a self-cast ground field); the
+  log prints raw, A, B, the pick, the player, the camera and the world matrix's row 0 / row 3.
+- Drain Life's ribbon reads at most every 0.35 s, same A/B pick.
+
 What changed in v8.2 (2026-12-21 15:xx):
 - Fixed the v8.1 frame rate collapse (144 -> 10 fps) and the scattered field pools: the Consecration ground field
   is drawn fixed-function in several tiles (36 / 288 vertices) from the client's big dynamic vertex buffer, and
