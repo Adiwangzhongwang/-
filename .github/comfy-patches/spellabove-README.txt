@@ -37,7 +37,19 @@
 ; texture cache is keyed on an id stamped into each texture object (SetPrivateData), not on its address:
 ; the client unloads a spell's model between casts and DXVK reuses the freed address for the next texture,
 ; so a fireball missile texture that landed on an address once seen as "not a spell" stayed unrecognised
-; (the bolt went dark after frost spells until a relog). The orb's place is the model origin in clip space (first bone c31..c33.w
+; (the bolt went dark after frost spells until a relog). v14: an object's id names the object, not the
+; picture in it: the client also reuses one texture object for a different BLP of the same size and
+; format (it locks the texture and writes the new top mip into it), and the id-keyed cache then answered
+; with the previous picture's index (DeathCoil_Missile's skull batch read as Wrath's lightningball_green,
+; its purple_glow batch as cyan_glow3, lightningball as crackedground: the shadow bolt's missile and the
+; lightning bolt's orb lost their light, and the frostbolt's ice3b_b could come back as another 64x64
+; DXT5 texture). Now every texture object we see has its vtable swapped for a copy whose LockRect /
+; UnlockRect (and the surfaces handed out by GetSurfaceLevel) drop the cache entry when the client
+; writes to it, so the next draw hashes the object again; accepted entries are also re-hashed once a
+; second, and a mesh draw whose vertex count does not match the cached texture asks for a re-hash at
+; once. DeathCoil_Missile's remaining batch (ammo blue_glow2 at 98 vertices) and its gradient64ba
+; particle emitter are registered as shadow lights too. The 3 s summary now ends with "reloads N"
+; (texture writes that dropped a cache entry) and "model misses this window" (name x count, nv, vb). The orb's place is the model origin in clip space (first bone c31..c33.w
 ; times c2..c5) through inverse(camera view-projection): spell models carry the view in their bones and
 ; only the projection in c2..c5, so the bone translation is view space, not world. Tuned by light,
 ; lightGlow (%), lightSurface (%) and lightReach (yards) in [spellabove] (defaults 1/20/15/10); more
