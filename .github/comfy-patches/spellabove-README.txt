@@ -4,7 +4,9 @@ Spell Light (Lamps tab, after Lamps by Day):
   * "Skill Light" checkbox  comfySpellLight          -> [spellabove] light        (1/0; off = no spell lights)
   * slider 0..29            comfySpellLightDayFull   -> [spellabove] lightDayFull (default 29; 0 = default 29%)
   * slider 0..10 yards      comfySpellLightReach     -> [spellabove] lightReach   (default 10; 0 = each spell's own)
-  The two sliders are greyed out while the checkbox is off (dependency). The DLL logic is unchanged; only the
+  * slider 0..400 %         comfySpellLightGlow      -> [spellabove] lightGlow    (default 20)
+  * slider 0..400 %         comfySpellLightSurface   -> [spellabove] lightSurface (default 15)
+  All four sliders are greyed out while the checkbox is off (dependency). The DLL logic is unchanged; only the
   CVars (cvars.cpp), the ini parsing (lightDayFull now accepts 0, meaning the default 29%) and the addon were
   wired up. /atmos refuses these keys, as it does every control of the settings window.
 
