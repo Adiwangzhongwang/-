@@ -88,3 +88,10 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ; spell layer (kept draws, buffers, geometry cache), the spell lights, the spell texture cache and the lamp
 ; pass's shaders and state block; the answer in chat gives the folder saved. For when a spell stops lighting or
 ; stops showing over the night darkness in a busy place: the next casts are recognised from scratch.
+; 2026-12-23: spelltex.cpp no longer keeps a "not a spell texture" answer (-1) for good when the texture's
+; size and format are in the spell table: such an entry is re-hashed after kNegTtlSec (3 s), within the same
+; 2 ms/frame lock budget. The client reuses one texture object for another 512x512 DXT5 picture and back;
+; the -1 cached while it held the other picture kept Consecration's lavagroundholy (and any track A ground
+; field or particle) unrecognised for the rest of the session, so Night Darkness covered it. A recovery logs
+; "spelltex: <name> recognised again (a -1 entry re-hashed, object 0x...)". The permanent -1 of a
+; size/format no spell texture has stays.
