@@ -1,3 +1,28 @@
+========== What changed in v18 (2026-12-22): settings for the spell light and independent water colours ==========
+
+Spell Light (Lamps tab, after Lamps by Day):
+  * "Skill Light" checkbox  comfySpellLight          -> [spellabove] light        (1/0; off = no spell lights)
+  * slider 0..29            comfySpellLightDayFull   -> [spellabove] lightDayFull (default 29; 0 = default 29%)
+  * slider 0..10 yards      comfySpellLightReach     -> [spellabove] lightReach   (default 10; 0 = each spell's own)
+  The two sliders are greyed out while the checkbox is off (dependency). The DLL logic is unchanged; only the
+  CVars (cvars.cpp), the ini parsing (lightDayFull now accepts 0, meaning the default 29%) and the addon were
+  wired up. /atmos refuses these keys, as it does every control of the settings window.
+
+Independent water colours (Water tab, under Water Effects):
+  * checkbox "独立水域颜色"  comfyWaterSplit   -> [water] splitColour (default 0 = off; rendering as before)
+  * "海水颜色：" heading + 海水 R/G/B sliders   comfyWaterSeaR/G/B  (0..255, default 90/154/216 = 0x5A9AD8)
+  * "湖泊颜色：" heading + 湖泊 R/G/B sliders   comfyWaterLakeR/G/B (0..255, default 70/140/110 = 0x468C6E)
+  All six sliders and the two headings are greyed out while the checkbox is off. The heading rows are drawn
+  by the Atmosphere window (option type "heading"); the stock options page leaves them out and shows the
+  sliders as 海水 R/G/B, 湖泊 R/G/B.
+  Implementation (water.cpp): the vertex shader already knows each chunk point's sea factor (SeaPoints c252,
+  seaP); it is passed to the pixel shader as TEXCOORD5. FrameConstants turns each RGB into a deep colour at
+  the luminance of Water Saturation's baseline (Water Saturation is not applied to it; Water Brightness and
+  the night still are) and computes the matching absorption; the sea's go in the existing c163/c164, the
+  lake's in new c112 (rgb + w=1 when on) and c113 (absorption). The pixel shader mixes them by the sea factor.
+  The two new pixel registers sit below the water's own c120..c223 and above the mod's other passes (c71).
+  The values are stored in comfyatmos.ini as [water] splitColour / seaColour / lakeColour (0xRRGGBB).
+
 ; Spell Above (2026-12-21): spell effects drawn above the night layer (spellabove.cpp, spelltex.cpp).
 ;
 ; Night Darkness (lampglow.cpp) multiplies the whole world image, the spell effects the game drew into it
