@@ -73,3 +73,12 @@ light     = 1   ; 1 = spell orb lights
 lightGlow = 20 ; % brightness of their glow in the air (0..400)
 lightSurface = 15 ; % brightness of their light on surfaces near them (0..400)
 lightReach = 10 ; yards a spell light reaches (0 = each spell's own, 1..60)
+lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's full strength and reach. Below
+                  ; it, by day, both dim and shrink in proportion (0 = out); above it they stay at full.
+                  ; At night (and indoors, per [lamps] indoors) they are never more than full
+; 2026-12-22: the spell lights' brightness (glow and surface) and reach follow the lamps' daytime strength
+; ([lamps] day, the addon's "Lamps by Day"), through lampglow.cpp's DayScale() as lampglow.h's
+; LampGlowDayScale(). lightDayFull is the value of that dial at which a spell's light is at full strength
+; (lightGlow / lightSurface / lightReach): below it both scale in proportion, 0 puts the light out, above
+; it they are clamped to full; at night 100%, indoors per [lamps] indoors. The gathered log line now ends
+; with "; day NN%".
