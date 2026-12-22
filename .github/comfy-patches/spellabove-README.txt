@@ -16,7 +16,10 @@ Independent water colours (Water tab, under Water Effects):
   * "湖泊颜色：" heading + 湖泊 R/G/B sliders   comfyWaterLakeR/G/B (0..255, default 70/140/110 = 0x468C6E)
   All six sliders and the two headings are greyed out while the checkbox is off. The heading rows are drawn
   by the Atmosphere window (option type "heading"); the stock options page leaves them out and shows the
-  sliders as 海水 R/G/B, 湖泊 R/G/B.
+  sliders as 海水 R/G/B, 湖泊 R/G/B. A blank row (14 px, spaceAfter on the 湖泊 B slider) separates the lake
+  block from the options after it.
+  Shipped comfyatmos.ini: [spellabove] enabled = 1 (the spell light rides on the Spell Above capture; the
+  owner keeps it on).
   Implementation (water.cpp): the vertex shader already knows each chunk point's sea factor (SeaPoints c252,
   seaP); it is passed to the pixel shader as TEXCOORD5. FrameConstants turns each RGB into a deep colour at
   the luminance of Water Saturation's baseline (Water Saturation is not applied to it; Water Brightness and
