@@ -1,27 +1,42 @@
 name: build-worldserver
 
-# 用途：在 GitHub 云端编译 ForeverCore + PlayerbotV2 的 worldserver.exe
+# 用途：在 GitHub 云端编译 ForeverCore + PlayerbotV2 的 worldserver.exe，并自动跟随上游更新。
 #
-# 带两个服务端改动（补丁见 .github/patches/）：
-#   1. autoloot on|off  —— 机器人自动拾取开关（持久化，重登保留）
-#   2. /fb 面板右键出售不可出售物品时，直接摧毁（任务物品/钥匙除外）
-#   3. 采矿/采药把矿点采完（每开一次宝箱算一次，而不是每个矿点只采一次）
+# 触发方式：
+#   1. schedule：每 6 小时检查一次 Karrz1/ForeverCore 的 forever-bots 分支；
+#      只有上游 commit 变化且这个 commit 还没成功构建过（没有对应 Release）时才真正开始编译。
+#   2. workflow_dispatch：手动触发。apply_patches 控制是否打 .github/patches/ 下的补丁；
+#      force 勾上则忽略“已构建/已有失败 issue”的记录强制重编。
 #
-# 用法：
-#   1. 新建一个 public 空仓库（Actions 免费、不限分钟）
-#   2. 放两个文件：
-#        .github/workflows/build-windows.yml              <- 本文件
-#        .github/patches/0001-autoloot-and-destroy.patch  <- 补丁
-#   3. Actions -> build-worldserver -> Run workflow
-#   4. 约 60~90 分钟后，在运行页面底部下载 artifact
+# 成功：上传 artifact（保留 30 天）并创建 GitHub Release，标签 ws-<上游 commit 前 12 位>，
+#       附件是 worldserver.exe，说明里写上 md5 与上游 commit。
+# 失败：自动开一个标题为 "auto-build failed: <短 sha>" 的 issue（同一个 sha 不重复开），
+#       修好补丁后手动 Run workflow 勾 force 重试；成功后会关闭旧的失败 issue。
+#
+# 补丁全部在 .github/patches/0001~0012，依次用 git apply 应用；干净应用失败时尝试 git apply --3way。
 
 on:
   workflow_dispatch:
     inputs:
       apply_patches:
-        description: "应用 autoloot + 右键摧毁补丁"
+        description: "应用 .github/patches/ 下的补丁"
         type: boolean
         default: true
+      force:
+        description: "即使这个上游 commit 已经构建过 / 有失败记录，也强制重新构建"
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+
+concurrency:
+  group: build-worldserver
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -32,38 +47,114 @@ jobs:
       - name: Checkout this repo (patches live here)
         uses: actions/checkout@v4
 
-      - name: Checkout source (forever-bots)
+      - name: Resolve upstream commit and decide whether to build
+        id: upstream
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA=$(git ls-remote https://github.com/Karrz1/ForeverCore.git refs/heads/forever-bots | awk '{print $1}')
+          if [ -z "$SHA" ]; then echo "::error::无法获取上游 forever-bots 分支"; exit 1; fi
+          SHORT=${SHA:0:12}
+          TAG="ws-$SHORT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "上游 Karrz1/ForeverCore forever-bots: $SHA ($SHORT)"
+
+          FORCE="${{ inputs.force == true }}"
+          if [ "$FORCE" = "true" ]; then
+            echo "force=true：忽略已构建/失败记录，直接构建"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在：这个上游 commit 已经成功构建过，跳过。"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          OPEN_FAIL=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "auto-build failed $SHORT in:title" --json number --jq 'length' 2>/dev/null || echo 0)
+          if [ -n "$OPEN_FAIL" ] && [ "$OPEN_FAIL" != "0" ]; then
+            echo "已有该 commit 的失败 issue 未关闭，跳过自动重试（修好补丁后手动 Run workflow 并勾选 force）。"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "需要构建新版本。"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout source (forever-bots)
+        if: steps.upstream.outputs.skip != 'true'
+        shell: bash
+        env:
+          SHA: ${{ steps.upstream.outputs.sha }}
         run: |
           # core.autocrlf=false：否则 Windows 上 checkout 出 CRLF，补丁（LF 上下文）会打不上
           git -c core.autocrlf=false clone --branch forever-bots --single-branch https://github.com/Karrz1/ForeverCore.git src
           cd src
-          git log -1 --format='%h %ci %s'
+          git config core.autocrlf false
+          if ! git checkout --detach "$SHA" 2>/dev/null; then
+            git fetch origin "$SHA" 2>/dev/null || git fetch origin
+            git checkout --detach "$SHA"
+          fi
+          git log -1 --format='%H %ci %s'
 
       - name: Apply patches
-        if: ${{ inputs.apply_patches }}
+        if: steps.upstream.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply_patches)
         shell: bash
         run: |
           cd src
           shopt -s nullglob
           patches=(../.github/patches/*.patch)
           if [ ${#patches[@]} -eq 0 ]; then echo "::error::.github/patches/ 里没有 .patch 文件"; exit 1; fi
+          failed=()
           for p in "${patches[@]}"; do
-            echo "== apply $p"
-            git apply --verbose --whitespace=nowarn "$p"
+            name=$(basename "$p")
+            echo "== apply $name"
+            if git apply --check --whitespace=nowarn "$p" 2>/dev/null; then
+              git apply --whitespace=nowarn "$p"
+              echo "   applied (clean)"
+            elif git apply --3way --whitespace=nowarn "$p"; then
+              echo "   applied (3-way)"
+            else
+              echo "::error::补丁 $name 无法应用到当前上游，需要更新补丁"
+              failed+=("$name")
+              git reset --hard HEAD >/dev/null 2>&1 || true
+              break
+            fi
           done
-          echo "--- 校验改动是否落地 ---"
-          grep -n "const bool quest_only" src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp
-          grep -n -m 3 "autoloot" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
-          grep -n -m 3 "destroyed" src/modules/PlayerbotV2/Bot/BotCommandParser.cpp
-          grep -n -m 3 "grab_all" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
-          grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp
-          grep -n -m 3 "gather_opens" src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp
-          grep -n -m 3 "slot_kept_empty" src/modules/PlayerbotV2/Bot/BotAI.h
-          grep -n -m 3 "enchant_wait" src/modules/PlayerbotV2/Api/BotTradeShop.cpp
-          grep -n -m 3 "HasEnchantJob" src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp
+          if [ ${#failed[@]} -ne 0 ]; then
+            echo "FAILED_PATCHES=${failed[*]}" >> "$GITHUB_ENV"
+            exit 1
+          fi
+
+          echo "--- 校验关键改动是否落地 ---"
+          check() { grep -n -m 1 "$2" "$1" >/dev/null || { echo "::error::缺少改动标记：$2（$1）"; exit 1; }; echo "   ok: $2"; }
+          check src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp "const bool quest_only"
+          check src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp "WaitsForPlayerLoot"
+          check src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp "HasTakeableLootForBot"
+          check src/modules/PlayerbotV2/Bot/States/Rules/LootDrainRules.cpp "clear_loot_detour"
+          check src/modules/PlayerbotV2/Bot/BotAI.h "grant_loot_detour"
+          check src/modules/PlayerbotV2/Bot/BotAI.h "slot_kept_empty"
+          check src/modules/PlayerbotV2/Bot/BotCommandParser.cpp "autoloot"
+          check src/modules/PlayerbotV2/Bot/BotCommandParser.cpp "destroyed"
+          check src/modules/PlayerbotV2/Bot/BotCommandParser.cpp "OrderUseWeaponBuff"
+          check src/modules/PlayerbotV2/Bot/BotCommandParser.cpp "OrderShelf"
+          check src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp "grab_all"
+          check src/modules/PlayerbotV2/Api/PlayerbotAPI.cpp "HasEnchantJob"
+          check src/modules/PlayerbotV2/Api/BotTradeShop.cpp "enchant_wait"
+          check src/modules/PlayerbotV2/Bot/BotBridge.cpp "ParseEntryRequest"
+          check src/modules/PlayerbotV2/Bot/States/Rules/GatheringRules.cpp "gather_opens"
+          check src/modules/PlayerbotV2/Bot/BotSnapshotBuilder.cpp "gather_opens"
+          check src/server/game/Spells/Spell.cpp "taking {} from the trade's not-traded slot"
+          check src/server/game/Spells/Spell.cpp "the trade window holds nothing else"
 
       - name: Boost (choco, msvc-14.3)
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: |
           choco install boost-msvc-14.3 --no-progress -y
@@ -82,6 +173,7 @@ jobs:
           Get-ChildItem $lib.FullName -Filter "libboost_system*" | Select-Object -First 2 | ForEach-Object { Write-Host $_.Name }
 
       - name: MySQL 8.4.11 client libs (must match the repack's libmysql.dll)
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: |
           # 发行包 server 目录里的 libmysql.dll 是 8.4.11。TrinityCore 在
@@ -109,6 +201,7 @@ jobs:
           "MYSQL_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: OpenSSL 3
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: |
           # 玩家发行包的服务端目录自带 libcrypto-3-x64.dll / libssl-3-x64.dll（3.6.5），
@@ -145,6 +238,7 @@ jobs:
           Get-ChildItem "$root\lib" -Filter "*ssl*" -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { Write-Host $_.Name }
 
       - name: Configure
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: |
           cmake -S src -B build -G "Visual Studio 17 2022" -A x64 `
@@ -156,10 +250,12 @@ jobs:
             -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT"
 
       - name: Build worldserver
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: cmake --build build --config RelWithDebInfo --target worldserver -- /m:4
 
       - name: Check the exe wants the OpenSSL 3 dll
+        if: steps.upstream.outputs.skip != 'true'
         shell: pwsh
         run: |
           # 玩家发行包的服务端目录只有 libcrypto-3-x64.dll / libssl-3-x64.dll。链接到 4.x
@@ -173,10 +269,70 @@ jobs:
           if ($want4) { throw "这个 exe 要 libcrypto-4-x64.dll，发行包里没有：把 OpenSSL 钉回 3.x" }
           if (-not $want3) { throw "exe 里既没有 3.x 也没有 4.x 的 libcrypto 导入名，检查 OpenSSL 链接方式" }
 
-      - name: Upload worldserver.exe
+      - name: Upload worldserver.exe (artifact)
+        if: steps.upstream.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: worldserver-autoloot
+          name: worldserver-${{ steps.upstream.outputs.short }}
           path: build/bin/RelWithDebInfo/worldserver.exe
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.upstream.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+          SHORT: ${{ steps.upstream.outputs.short }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cp build/bin/RelWithDebInfo/worldserver.exe "worldserver-$SHORT.exe"
+          md5=$(md5sum "worldserver-$SHORT.exe" | awk '{print $1}')
+          size=$(stat -c%s "worldserver-$SHORT.exe")
+          echo "worldserver.exe: $size bytes, md5 $md5"
+          notes=$(printf '上游 Karrz1/ForeverCore forever-bots @ %s\n\n- 补丁：.github/patches/ 下的全部补丁（0001~0012）\n- worldserver.exe：%s 字节\n- md5：%s\n- 构建运行：%s/%s/actions/runs/%s\n' \
+            "$SHA" "$size" "$md5" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          gh release create "$TAG" "worldserver-$SHORT.exe" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "worldserver.exe $SHORT" \
+            --notes "$notes"
+
+      - name: Close stale auto-build failure issues
+        if: steps.upstream.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "auto-build failed in:title" --json number --jq '.[].number' 2>/dev/null | while read -r n; do
+            if [ -n "$n" ]; then
+              gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "新的上游版本已成功构建，关闭旧失败记录。" || true
+            fi
+          done
+
+      - name: Report failure as an issue
+        if: failure() && steps.upstream.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+          SHORT: ${{ steps.upstream.outputs.short }}
+        run: |
+          if [ -z "${SHORT:-}" ]; then
+            title="auto-build failed"
+            search="auto-build failed in:title"
+          else
+            title="auto-build failed: $SHORT"
+            search="auto-build failed $SHORT in:title"
+          fi
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "$search" --json number --jq 'length' 2>/dev/null || echo 0)
+          if [ -n "$existing" ] && [ "$existing" != "0" ]; then
+            echo "失败 issue 已存在，不重复创建。"
+            exit 0
+          fi
+          body=$(printf '上游 Karrz1/ForeverCore forever-bots @ %s 自动构建失败。\n\n- 运行记录：%s/%s/actions/runs/%s\n- 常见原因：上游改动了补丁涉及的文件导致 git apply 冲突，或编译错误。\n\n处理方法：更新 .github/patches/ 里的补丁后，手动 Run workflow 并勾选 force 重新构建。\n' \
+            "${SHA:-unknown}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
