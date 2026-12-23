@@ -145,3 +145,12 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;   * the 3 s summary now ends with "geo flush N calls M locks K batch fails X ms" (and "capture
 ;     breakdown ... geo" is now only the range bookkeeping, the read time is in the flush figure).
 ; Everything else (single, shadow, replay dedupe) is unchanged.
+; 2026-12-26 (v22): the v21 log showed the batching never happened: "geo flush 8513 calls ... 1905 ms"
+; with calls equal to captured, i.e. the client write-locks the shared buffer between every two particle
+; draws and each write flushed ALL pending draws, so every draw still cost its 2 Locks. Now a write only
+; flushes the pending draws whose byte range it actually overlaps (the client appends each particle's
+; vertices/indices at a new offset in the shared dynamic buffer; a write past them leaves the earlier
+; ranges untouched), and only a lock that discards the buffer (D3DLOCK_DISCARD, or size 0) flushes all
+; of them. The 3 s summary now ends with "geo flush N calls M locks K batch fails W write locks D discard
+; X ms"; the first 8 write locks that hit a held buffer are logged with "geo write lock <ptr> flags
+; <hex> offset <n> size <n>, <n> pending" to see the client's pattern.
