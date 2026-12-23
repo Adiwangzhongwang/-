@@ -170,3 +170,38 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     updates from the client's Unlocks, reads = captures served from memory, locks = the seed/fallback
 ;     Locks; these should be a handful per session).
 ; The deferred FlushGeo / SpellAboveNoteBufferWrite machinery of v21/v22 is gone.
+; 2026-12-26 (v24, plan B - the spell layer): the v23 log showed capture/replay CPU time was tiny
+; (capture 2-12 ms / 3 s, replay 9-12 ms / 3 s) yet the whole game ran at ~70-90 fps, login screen
+; included: the Unlock hook copied the client's shared dynamic vertex buffers (megabytes a frame, not
+; timed) and every ResourceKey lookup called COM GetPrivateData. Any capture/replay of client geometry
+; has to read the client's buffers somehow, so v24 drops geometry capture altogether and draws the
+; spell effects into an off-screen layer:
+;   * at night (last frame's LampGlowDraw darkened the world) a matched additive draw (ALPHABLENDENABLE,
+;     BLENDOP_ADD, DESTBLEND_ONE, SRCBLEND_ONE/SRCALPHA, ZWRITE off, depth test on - every spell draw
+;     the client makes) is made ONCE into a layer render target created to match the current world
+;     target (same size, format, multisample, e.g. 1920x1080 X8R8G8B8 8x MSAA), with the world's depth
+;     still bound and the client's own pipeline state, streams, indices and shaders as they are right
+;     then, straight through the device's functions (SpellAboveRaw*). Only the render target is switched
+;     and switched back: no vertex/index buffer is Locked, copied or shadowed, no state is saved per
+;     draw. The original draw is not forwarded ([spellabove] single = 1), so an AOE is rasterised once.
+;   * in FireRays (after the night layer, lamps, rays, beacons, saturation, before the UI) the layer is
+;     resolved (StretchRect) into a non-MSAA texture of the same format and added over the whole screen
+;     with a full-screen quad (ONE/ONE, ztest off), then the device state is restored through the state
+;     block. If Night Darkness did not run but draws were swallowed (the dusk edge, one frame) the layer
+;     is still composed, as before.
+;   * by day, indoors and in debug views nothing is intercepted at all: no shadow read, no texture
+;     lookup, the client's draw reaches the screen untouched.
+;   * spell orb lights: models still read their vertex shader's first bone (shadow's VS constants);
+;     fixed-function particle lights (3 orb particle textures only) read the first 512 vertices with one
+;     read Lock, and only for those textures - never for an AOE's particles.
+;   * v23's Unlock hooks (hkUnlockVB/hkUnlockIB), the CPU buffer shadow, geometry arenas, per-draw
+;     replay, g_bigVB/g_bigIB and the replay depth logic are gone. The v19 state shadow stays (only for
+;     classification: texture, VS/PS, render states, stream source).
+;   * the 3 s summary is now: "seen N, layer draws N (ff N, model N; vs N, up N), model off N, model miss
+;     N, non-additive skipped N, layer fail N, capture X ms; composites N, composite X ms, layer WxH fmt F
+;     ms M, resolve fails N; replay calls N dark N empty N; frames N; swallowed N; shadow resyncs N; tex
+;     ...; geo kept N vb hashes N vb lock fails N; invalidated ...". A new line "spellabove: spell layer
+;     WxH format F multisample M (surface ..., resolve ...)" is logged when the layer is created.
+;   * if the layer target or its resolve texture cannot be created (e.g. an unsupported format/AA), the
+;     log says so once and the mod falls back to the old behaviour (spell effects stay under the night
+;     layer; every draw is forwarded).
