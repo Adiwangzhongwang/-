@@ -324,3 +324,26 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;   * the layer still copies the world depth every frame and always binds it, with the depth test on; the
 ;     self test still runs once per layer and only a real failure (no plain depth, copy failed, the self
 ;     test shows the depth test does not work or the layer takes nothing) turns the depth test off.
+
+; 2026-12-24 (v32, plan 1 rebuilt cleanly): v31's log showed the layer empty on every read-back frame while the
+; self test passed and the layer depth equalled the world depth pixel for pixel: the depth test in the
+; layer's pass kept the client's own draws out. v32 drops the depth copy, the depth test in the layer's
+; pass and every diagnostic, and rebuilds the layer as plan 1 - an independent spell layer, rasterised
+; once, with zero CPU read-back:
+;   * the layer is a plain (non-multisampled) target the size and format of the world's, cleared to black
+;     when the frame's first spell draw comes; it has its own plain INTZ depth texture (the layer's depth
+;     record);
+;   * each matched additive draw is made into the layer with the client's own state, streams and indices
+;     and the original is swallowed ([spellabove] single = 1): rasterised once. In the layer's pass the
+;     depth test is off (ZFUNC ALWAYS), the depth write is on and the depth bias cleared, the stencil is
+;     off: no depth test can lose an effect, and every fragment writes its own z into the layer's depth
+;     texture. No geometry is copied, no buffer is Locked, nothing is read back to the CPU;
+;   * in FireRays the layer is resolved and added over the screen with a shader quad (ONE/ONE): s0 the
+;     layer's colour, s1 the effects' depth (the layer's depth texture), s2 the world's depth (depth.cpp's
+;     DepthWorldTexture). The pixel shader keeps a pixel only where layerDepth <= worldDepth + 0.0002 and
+;     adds its colour: what stands in front of an effect hides it, an effect on a surface still shows. If
+;     either depth texture is missing the same texture goes into s1 and s2 and nothing is hidden;
+;   * gone: the depth copy (LayerCopyDepth and the mid-frame EndScene/StretchRect/BeginScene), the depth
+;     self test, the depth probe, the diag read-backs and the marker clear, the probe, the bisect, the
+;     safety net, the no-depth switch. The layer never switches itself off; only a missing depth texture
+;     makes the draws go without depth (and then the composite hides nothing).
