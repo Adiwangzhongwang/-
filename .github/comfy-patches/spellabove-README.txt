@@ -205,3 +205,13 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;   * if the layer target or its resolve texture cannot be created (e.g. an unsupported format/AA), the
 ;     log says so once and the mod falls back to the old behaviour (spell effects stay under the night
 ;     layer; every draw is forwarded).
+; 2026-12-26 (v25, diagnostics): the v24 log showed the layer created (1920x1080 format 22 ms 8), layer
+; draws and composites counted every frame, resolve fails 0 - yet the effects were gone. v25 adds:
+;   * one line "spellabove: first layer draw: target WxH fmt F ms M, depth WxH fmt F ms M; set layer hr,
+;     clear hr, draw hr, restore hr; prim P pc C" (the HRESULTs of the redirect, and the depth surface
+;     it was tested against);
+;   * a few "spellabove: diag: ... resolved layer sum N nonzero N/5184; back buffer before N after N"
+;     lines (a 96x54 read-back of the resolved layer and of the back buffer before/after the composite,
+;     at most 10 a session) to see whether the layer is empty or the composite is invisible;
+;   * the composite sets the remaining fixed-function states explicitly (clip planes off, wrap 0,
+;     multisample mask, shademode gouraud, texture factor, resultarg, indexed blend / point sprite off).
