@@ -154,3 +154,19 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ; of them. The 3 s summary now ends with "geo flush N calls M locks K batch fails W write locks D discard
 ; X ms"; the first 8 write locks that hit a held buffer are logged with "geo write lock <ptr> flags
 ; <hex> offset <n> size <n>, <n> pending" to see the client's pattern.
+; 2026-12-26 (v23): the v22 log showed the write locks are D3DLOCK_NOOVERWRITE|NOSYSLOCK (0x1800) at
+; increasing offsets, so the range check worked (flushes fell from 8513 to ~350 a 3 s window), but the
+; ~3 Locks a frame left each cost ~1.8 ms (they wait for the whole queued world frame on the GPU):
+; any read Lock of the client's dynamic buffer is a pipeline stall. So v23 never reads a client buffer
+; through the GPU:
+;   * comfyatmos.cpp now hooks the buffers' Unlock too (hkLockVB/hkLockIB record the mapped pointer and
+;     range of every write Lock; hkUnlockVB/hkUnlockIB copy those bytes into a CPU shadow of the buffer
+;     before forwarding the Unlock). The shadow is created the first time a kept draw reads a buffer,
+;     seeded with ONE whole-buffer read Lock (per buffer per session, not per draw); from then on the
+;     Unlock hook keeps it current and the capture copies the draw's vertices/indices from memory.
+;   * a buffer too large to shadow (>16 MB) or whose seed Lock fails falls back to a Lock of the range,
+;     as before. Our own replay buffers are never shadowed. The shadow is dropped at Reset.
+;   * the 3 s summary ends with "geo shadow bufs N bytes N writes N reads N locks N" (writes = shadow
+;     updates from the client's Unlocks, reads = captures served from memory, locks = the seed/fallback
+;     Locks; these should be a handful per session).
+; The deferred FlushGeo / SpellAboveNoteBufferWrite machinery of v21/v22 is gone.
