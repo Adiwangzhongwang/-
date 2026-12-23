@@ -308,3 +308,19 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     into the layer again afterwards;
 ;   * the bisect only runs on a draw of 8+ primitives and logs the draw results' hr, so a tiny invisible
 ;     particle cannot decide it.
+
+; 2026-12-24 (v31): v30's log settled it. "layer depth probe: layer depth min 89 max 255 avg 222, world depth
+; avg 222; pixels same 2073600, layer closer 0, layer farther 0": the layer's own depth equals the world depth
+; pixel for pixel. The self test passed (no depth 342144000, z=0 342144000, z=0.5 339208083), so the layer
+; draws and its depth test works. The bisect on the 22-primitive fire draw read "depth test 18662400, zfunc
+; always 18720204, no depth 18720204": the fire was behind the cart, the depth test rejected it correctly,
+; and the bisect then switched the layer to no depth test ("from now on"), which made the effects show
+; through objects. v31 removes both diagnostic switches:
+;   * the v28 safety net (an empty layer on a read-back frame turns the layer off) is gone: an effect behind
+;     something the world drew is rejected by the depth test, so an empty layer is not an error;
+;   * the v29/v30 bisect (depth test / ZFUNC ALWAYS / no depth, auto-switching to no depth) is gone;
+;   * the v30 fixed-function white quad test and depth write test are gone (fixed-function draws made outside
+;     the client's state do not reach the layer; the client's real fixed-function particles do);
+;   * the layer still copies the world depth every frame and always binds it, with the depth test on; the
+;     self test still runs once per layer and only a real failure (no plain depth, copy failed, the self
+;     test shows the depth test does not work or the layer takes nothing) turns the depth test off.
