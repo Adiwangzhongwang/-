@@ -121,3 +121,10 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     LockRect on the GPU stalled the frame during heavy casting. A vertex-count mismatch still forces a
 ;     re-hash (SpellTexRecheck), which is what v15's fix relied on; the 3 s -1 re-hash is unchanged.
 ; To turn any of this off: single = 0 in [spellabove]; everything else is always on with the mod.
+; 2026-12-26 (v20): the v19 log showed capture (not replay) was still the cost: ~1.8 s per 3 s window
+; during AOE. v20 cuts what a shadow resync reads (shader constants and lights are now read from the
+; device only when a capture with a shader / fixed-function lighting needs them; MultiplyTransform only
+; re-reads the transforms instead of dropping the whole shadow) and adds a breakdown to the 3 s summary:
+; "capture breakdown resync X ms, geo Y ms, rest Z ms; invalidated apply/mul/reset/other N" (geo = the
+; vertex/index buffer read-backs, resync = shadow re-reads, rest = the capture itself) to see where the
+; time goes before the next change.
