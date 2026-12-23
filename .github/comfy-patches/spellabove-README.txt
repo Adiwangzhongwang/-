@@ -65,6 +65,9 @@
 enabled   = 1   ; 0 = off (stock mod), 1 = spell effects over the night layer (Spell Above)
 ff        = 1   ; 1 = fixed-function particles, ground fields and ribbons (track A)
 models    = 1   ; 1 = models with a vertex and/or pixel shader (track B)
+single    = 1   ; 1 = at night a blended particle draw is not forwarded to the game's draw: the replay draws
+                ; it once over the night layer (rasterised once instead of twice; the AOE frame-rate win).
+                ; 0 = drawn twice as before (also visible under the night layer). Models / depth writers stay
 log       = 1   ; a summary line in comfyatmos.log every few seconds: seen, captured, replayed, texture names
 maxDraws  = 256 ; 1..256: most fixed-function draws kept in one frame
 maxModels = 256 ; 1..512: most model draws kept in one frame
@@ -95,3 +98,26 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ; field or particle) unrecognised for the rest of the session, so Night Darkness covered it. A recovery logs
 ; "spelltex: <name> recognised again (a -1 entry re-hashed, object 0x...)". The permanent -1 of a
 ; size/format no spell texture has stays.
+; 2026-12-26 (v19, performance): an AOE (dozens of particle draws a frame) used to stall because every kept
+; draw asked the device ~170 values (GetRenderState, GetTextureStageState, GetSamplerState, GetTransform,
+; GetLight, GetPixelShaderConstantF, ...) and the replay set ~180 values back for each draw, and each kept
+; draw allocated two heap blocks for its constants. Now:
+;   * spellabove.cpp keeps a SHADOW of the device state, maintained by comfyatmos.cpp's state hooks (every
+;     SetRenderState / SetTexture / SetTextureStageState / SetSamplerState / SetFVF / SetVertexDeclaration /
+;     SetPixelShader / SetVertexShader / SetPixelShaderConstantF / SetVertexShaderConstantF / SetTransform /
+;     SetLight / LightEnable / SetStreamSource / SetIndices / SetViewport mirrors into it). A capture reads
+;     the whole draw state from memory; a state block's Apply, MultiplyTransform and a device Reset call
+;     SpellAboveShadowInvalidate, and the next capture re-reads the device once ("shadow resyncs" in the
+;     log: about one a frame). grass.cpp's raw wind-shader calls keep the shadow in step by hand.
+;   * the replay sets a field only when it differs from the previous kept draw: a field of identical
+;     particles costs 1 SetTransform + 1 Draw, not ~180 Set* calls.
+;   * the shader constants of each kept draw live in one flat arena for the frame (no per-draw vectors).
+;   * single = 1: at night (last frame was darkened) a blended particle draw that writes no depth is NOT
+;     forwarded to the game; the replay draws it once, over the night layer. Before, the effect was
+;     rasterised twice (once under the darkness, once over it). Models and depth-writing draws are still
+;     forwarded. The 3 s summary now ends with "swallowed N, shadow resyncs N"; the capture/replay ms
+;     figures show the CPU cost.
+;   * spelltex.cpp no longer re-hashes accepted texture entries once a second (kTtlRehash = false): that
+;     LockRect on the GPU stalled the frame during heavy casting. A vertex-count mismatch still forces a
+;     re-hash (SpellTexRecheck), which is what v15's fix relied on; the 3 s -1 re-hash is unchanged.
+; To turn any of this off: single = 0 in [spellabove]; everything else is always on with the mod.
