@@ -128,3 +128,20 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ; "capture breakdown resync X ms, geo Y ms, rest Z ms; invalidated apply/mul/reset/other N" (geo = the
 ; vertex/index buffer read-backs, resync = shadow re-reads, rest = the capture itself) to see where the
 ; time goes before the next change.
+; 2026-12-26 (v21): the v20 log showed geo (the vertex/index buffer read-backs) was 99.8% of capture
+; (~1.9 s per 3 s window during AOE, ~0.12 ms per Lock): every kept draw Locked the client's vertex and
+; index buffers on its own, and each Lock of a dynamic buffer that the GPU still uses stalls. Now:
+;   * a buffer draw does not read its buffers at capture: it keeps the buffer (AddRef) and the byte
+;     ranges (vertices, optional second stream, indices) and the geometry is read in FlushGeo, right
+;     before the replay, ONE Lock per buffer for every kept draw that shares it (the client draws all
+;     the particles of a frame from one or two big dynamic vertex buffers and one index buffer: 2-4
+;     Locks a frame instead of dozens). The vertex arena still holds the frame's copy as before; the
+;     particle light's centroid is taken after the read.
+;   * by day, or when nothing is replayed, the client's buffers are not read at all.
+;   * if the client writes (Locks) a buffer some kept draw still holds unread geometry from, the Lock
+;     hooks (comfyatmos.cpp) call SpellAboveNoteBufferWrite, which reads the pending draws first, so
+;     the replay never reads the new contents. If a whole-range Lock fails, each draw falls back to its
+;     own Lock as before (counted as "batch fails").
+;   * the 3 s summary now ends with "geo flush N calls M locks K batch fails X ms" (and "capture
+;     breakdown ... geo" is now only the range bookkeeping, the read time is in the flush figure).
+; Everything else (single, shadow, replay dedupe) is unchanged.
