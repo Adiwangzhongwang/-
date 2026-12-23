@@ -236,3 +236,42 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     black, so the read-back shows whether anything at all reaches the layer and the composite whether it
 ;     reaches the screen (the marker is 3 of 255, invisible);
 ;   * "first layer draw" now also logs the viewport and whether the layer is plain.
+; 2026-12-24 (v27, the layer's draws): the v26 log settled it: "layer self test: read 341910042" (the layer
+; draws and resolves), the composite adds exactly the marker to the back buffer, yet every diag frame reads
+; "resolved layer sum 18662400 nonzero 2073600/2073600" = exactly 9 per pixel, the 0x030303 marker alone,
+; with 33-37 spell draws swallowed and the back buffer changed only by the marker. So the client's own draws
+; made into the layer wrote nothing while the same draws show in the back buffer: the layer's depth test
+; against the client's multisampled INTZ depth rejected them. v27:
+;   * the layer's draws go with D3DRS_ZENABLE and D3DRS_STENCILENABLE off (saved and put back around each
+;     draw, through the hooks); everything else stays the client's. The effects are back; what stands in
+;     front of them no longer hides them until the depth is sorted out;
+;   * the layer self test now reads three quads: no depth test, depth test at z=0 (passes any depth >= 0)
+;     and at z=0.5, logged as "layer self test: read no depth test N, depth test z=0 N, z=0.5 N": z=0 empty
+;     means the depth attachment of the layer's pass does not work; z=0 passes and z=0.5 empty means the
+;     layer's depth buffer reads as 0 (so the client's depth test rejects everything);
+;   * safety net: if a read-back frame still shows the layer untouched (exactly the marker everywhere) with
+;     spell draws swallowed, the layer switches itself off ("the layer is off ...") and the draws are
+;     forwarded again, so the effects show under the night layer as before v24 rather than vanish.
+
+; 2026-12-24 (v28, the layer's own depth): v27's result: the first casts showed the effects at full
+; brightness and no stutter, but they showed through the objects in front (their surfaces looked
+; half-transparent), and after a few more casts the effects went back to the original dim look under the
+; night layer and no longer showed through (the v27 safety net had switched the layer off after one empty
+; read-back). v28:
+;   * the layer is always a PLAIN (non-multisampled) render target, with a plain INTZ depth surface of its
+;     own (CreateDepthStencilSurface kINTZ, no multisampling);
+;   * when a frame's first spell draw comes, the world's depth (the client's multisampled INTZ) is resolved
+;     into the layer's own plain depth (StretchRect between two INTZ depth surfaces, the same depth resolve
+;     depth.cpp uses for the world; the scene ends for it and begins again), before the layer is bound;
+;   * the layer's draws are made with the client's own state, the layer's own depth bound straight through
+;     the device (so the depth substitute does not take it) and the stencil test off: the depth test now
+;     hides the effects behind what is in front, and they stay at full brightness;
+;   * once for each new layer, right after the first depth copy, the depth self test reads three quads back
+;     through the resolve (no depth test, depth test z=0, z=0.5) and logs "layer self test: read no depth
+;     test N, depth test z=0 N, z=0.5 N"; only when it shows the depth test does not work in the layer's
+;     pass (or the layer takes no draws at all) do the layer's draws go without the depth test (ZENABLE off,
+;     as in v27), with a log line saying which;
+;   * the safety net now needs two read-back frames in a row with the layer untouched before it turns the
+;     layer off (one frame can be a target change in mid-frame), and "first layer draw" logs " (no depth
+;     test)" when the depth test is off;
+;   * the layer creation log says "multisample 0 plain".
