@@ -215,3 +215,24 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     at most 10 a session) to see whether the layer is empty or the composite is invisible;
 ;   * the composite sets the remaining fixed-function states explicitly (clip planes off, wrap 0,
 ;     multisample mask, shademode gouraud, texture factor, resultarg, indexed blend / point sprite off).
+; 2026-12-24 (v26, fix + diagnostics): the v25 log showed the layer created, every redirect call returning
+; S_OK (1920x1080 X8R8G8B8 8x MSAA target, the client's multisampled INTZ depth), yet the resolved layer read
+; back 0 and the back buffer did not change after the composite. Two unproven things were in v24: the
+; composite quad (fixed-function XYZRHW + texture stage; no other pass of the mod uses either) and the
+; multisampled off-screen layer itself. v26:
+;   * the composite is now a shader quad in clip space (vs_3_0/ps_3_0, D3DFVF_XYZ|TEX1), compiled at run time
+;     like every other pass, pixel shader returning float4(tex.rgb, 0) with ONE/ONE additive blending;
+;   * the layer is self tested once when it is created: clear to 0x040404, draw a full-screen quad into it
+;     with the composite's vertex shader and a flat pixel shader, resolve and read back the whole surface;
+;     the log line "spellabove: layer self test: resolve hr=..., read N (clear alone N, with the quad N)" says
+;     which stage is empty. If it reads back empty, or only the clear's colour, the layer is made again
+;     WITHOUT multisampling ("spell layer WxH format 22 multisample 0 plain"), with its own non-multisampled
+;     INTZ depth surface that a depth resolve fills from the world's depth when the frame's first spell draw
+;     comes (LayerCopyDepth: EndScene/StretchRect/BeginScene, as depth.cpp does); if that copy is refused the
+;     layer's draws go with the depth test off. A new export SpellAboveRawSetDS binds that depth straight
+;     through the device;
+;   * the diagnostics read back the WHOLE surface (not a 96x54 grid: a small effect could fall between the
+;     samples), and on those frames (at most 10 a session) the layer is cleared to a faint 0x030303 instead of
+;     black, so the read-back shows whether anything at all reaches the layer and the composite whether it
+;     reaches the screen (the marker is 3 of 255, invisible);
+;   * "first layer draw" now also logs the viewport and whether the layer is plain.
