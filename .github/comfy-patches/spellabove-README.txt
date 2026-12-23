@@ -293,3 +293,18 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;   * if the depth test takes nothing and no depth takes the draws, the layer's draws go without the depth
 ;     test for the rest of the session ("the layer's draws go without a depth test from now on"), so the
 ;     effects stay visible meanwhile.
+
+; 2026-12-24 (v30 diagnostics): v29's log: "world depth copied into the layer's own (hr=0x00000000)"; the
+; depth probe (with LINEAR filtering) read "min 236 max 255 avg 237; pixels 230-249 2069453, 250-254 294,
+; 255 3853"; the self test passed; the bisect ran on a 2-triangle star particle and read "no depth takes
+; them either" (that particle may simply be invisible). v30:
+;   * the depth probe samples with POINT filtering (depth is never linear filtered in the mod) and samples
+;     the layer's depth and depth.cpp's resolved world depth side by side, logging "layer depth probe: layer
+;     depth min N max N avg N, world depth avg N; pixels same N, layer closer N, layer farther N";
+;   * a fixed-function white quad (no shaders, no textures, no depth) tests whether fixed-function draws
+;     (the client's spell draws are fixed function) reach the plain layer: "layer fixed function test: ...";
+;   * a depth write test draws a quad at z=0.25 with ZFUNC ALWAYS and ZWRITE on into the layer's own depth
+;     and samples it back ("layer depth write test (z=0.25, expect 64): ..."); the world depth is copied
+;     into the layer again afterwards;
+;   * the bisect only runs on a draw of 8+ primitives and logs the draw results' hr, so a tiny invisible
+;     particle cannot decide it.
