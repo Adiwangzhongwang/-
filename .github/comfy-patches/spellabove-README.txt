@@ -275,3 +275,21 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     layer off (one frame can be a target change in mid-frame), and "first layer draw" logs " (no depth
 ;     test)" when the depth test is off;
 ;   * the layer creation log says "multisample 0 plain".
+
+; 2026-12-24 (v29 diagnostics): v28's log: "layer self test: read no depth test 342144000, depth test z=0
+; 342144000, z=0.5 342144000" (the plain layer draws and its depth test works), "first layer draw ... draw
+; hr=0x00000000", yet every read-back frame reads "resolved layer sum 18662400" = exactly the marker with 3
+; spell draws swallowed, and the safety net turns the layer off. So the client's draws write nothing into
+; the layer while the depth test is on (v27 wrote with it off). v29 diagnostics:
+;   * the layer's own depth is now a depth TEXTURE (D3DUSAGE_DEPTHSTENCIL INTZ, like depth.cpp's world
+;     depth), and once per layer the self test samples it back as colour and logs a histogram: "layer depth
+;     probe: min N max N avg N; pixels 0-127 N, 128-229 N, 230-249 N, 250-254 N, 255 N";
+;   * "world depth copied into the layer's own (hr=0x...)" logs the copy's result;
+;   * on a read-back frame the first swallowed draw is made three ways into the layer, reading the layer
+;     back after each: with the client's own depth test, with D3DRS_ZFUNC = ALWAYS (depth test on, every
+;     fragment passes) and with no depth at all: "layer bisect: depth test N, zfunc always N, no depth N
+;     (untouched N): ..." says whether the depth VALUES reject the draw, whether a depth attachment with
+;     the test on takes nothing, or whether no depth takes it either;
+;   * if the depth test takes nothing and no depth takes the draws, the layer's draws go without the depth
+;     test for the rest of the session ("the layer's draws go without a depth test from now on"), so the
+;     effects stay visible meanwhile.
