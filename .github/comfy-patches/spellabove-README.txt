@@ -347,3 +347,20 @@ lightDayFull = 29 ; % of [lamps] day ("Lamps by Day") that is a spell light's fu
 ;     self test, the depth probe, the diag read-backs and the marker clear, the probe, the bisect, the
 ;     safety net, the no-depth switch. The layer never switches itself off; only a missing depth texture
 ;     makes the draws go without depth (and then the composite hides nothing).
+
+; 2026-12-24 (v33, diagnostic): v32 ran with no errors (the layer was drawn into, composited every frame,
+; resolve fails 0, layer fail 0) yet no effect was visible: the only step that can hide every pixel is the
+; composite's depth compare. v33 therefore stops applying it and measures it:
+;   * the composite adds the layer's colour unconditionally again (as v27 did): effects should show, not
+;     hidden by what stands in front, which tells the layer colour path itself works;
+;   * on the first two frames with a layer and then once every 5 s (eight in all) the log gets:
+;     "diag layer colour: nonzero N of 2073600 px, sum S" (the resolved layer: is there any colour at all),
+;     "diag depth: ... layer depth written N, world depth nonzero N; overall ld min/max/avg, wd min/max/avg;
+;     vis on N; layer colour nonzero N; at colour pixels vis on N off N, ld min/max/avg, wd min/max/avg" and a
+;     few "(x,y ld .. wd .. vis .. col ..)" samples. These come from one full-screen quad into a plain
+;     A8R8G8B8 target sampling s0 the layer colour, s1 the layer depth and s2 the world depth: R = layer
+;     depth, G = world depth, B = the composite's compare (layerDepth <= worldDepth + 0.0002), A = the layer
+;     colour's red, read back once per diag frame; the state block restores everything afterwards;
+;   * the first layer draw log also prints the device's own depth states during the layer pass (z, func,
+;     zwrite, bias, slope) and the first composite logs its quad's HRESULT and whether the layer and world
+;     depth textures exist.
