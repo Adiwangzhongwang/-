@@ -1951,20 +1951,12 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     const double t0 = g_cfg.spellabove.log ? Now() : 0.0;
     auto* d = dev->lpVtbl;
 
-    // --- resolve the layer into a plain texture ------------------------------------------------------
+    // --- resolve the layer and its depth outside the scene ------------------------------------------
+    // D3D9 refuses StretchRect to a depth-stencil target inside BeginScene/EndScene (D3DERR_INVALIDCALL,
+    // measured in a DXVK 2.7.1 harness and in the game log); depth.cpp ends and restarts the scene around
+    // the world-depth resolve for the same reason. Both layer resolves run between EndScene and BeginScene.
+    const bool inScene = SUCCEEDED(d->EndScene(dev));
     const HRESULT hrRes = SpellAboveRawStretchRect(dev, g_layerSurf, nullptr, g_resolveSurf, nullptr, D3DTEXF_NONE);
-    if (FAILED(hrRes))
-    {
-        ++g_layerResolveFail;
-        if (!g_loggedResolveFail)
-        {
-            g_loggedResolveFail = true;
-            Log("spellabove: resolving the spell layer failed (hr=0x%08X)", hrRes);
-        }
-        return;
-    }
-    // Resolve the layer's depth record into its sampleable INTZ texture, the same way depth.cpp resolves
-    // the world's depth. A failed resolve means "no occlusion" rather than hiding every effect.
     HRESULT hrDepthRes = E_FAIL;
     if (g_layerDepthDirect)
     {
@@ -1976,6 +1968,18 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         if (g_layerDepth && g_layerDepthResolve)
             hrDepthRes = SpellAboveRawStretchRect(dev, g_layerDepth, nullptr, g_layerDepthResolve, nullptr, D3DTEXF_NONE);
         g_layerDepthResolved = SUCCEEDED(hrDepthRes) && g_layerDepthTex != nullptr;
+    }
+    if (inScene)
+        d->BeginScene(dev);
+    if (FAILED(hrRes))
+    {
+        ++g_layerResolveFail;
+        if (!g_loggedResolveFail)
+        {
+            g_loggedResolveFail = true;
+            Log("spellabove: resolving the spell layer failed (hr=0x%08X)", hrRes);
+        }
+        return;
     }
     if (!g_layerDepthResolved && !g_layerDepthResolveFailLogged)
     {
