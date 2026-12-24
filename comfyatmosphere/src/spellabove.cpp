@@ -865,6 +865,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     UINT g_dgnW = 0, g_dgnH = 0;
     unsigned g_dgnN = 0;
     double g_dgnLast = 0.0;
+    bool g_dgnNoDepth = false;        // diagnostic frame: capture draws skip the depth test
+    bool g_dgnCaptureLogged = false;  // the capture diagnostic was written for this diagnostic frame
     bool DgnDue()
     {
         const double now = Now();
@@ -1176,11 +1178,31 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, oldScis);
             if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
         }
-        DWORD oldZw = 0, oldSt = 0;
+        if (DgnDue())
+            g_dgnNoDepth = true;
+        DWORD oldZw = 0, oldSt = 0, oldZ = TRUE;
         d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
         d->GetRenderState(dev, D3DRS_STENCILENABLE, &oldSt);
+        d->GetRenderState(dev, D3DRS_ZENABLE, &oldZ);
+        if (g_dgnNoDepth && !g_dgnCaptureLogged)
+        {
+            g_dgnCaptureLogged = true;
+            D3DSURFACE_DESC rd = {}, dd = {};
+            curRT->lpVtbl->GetDesc(curRT, &rd);
+            IDirect3DSurface9* cds = nullptr;
+            d->GetDepthStencilSurface(dev, &cds);
+            if (cds) { cds->lpVtbl->GetDesc(cds, &dd); cds->lpVtbl->Release(cds); }
+            Log("spellabove: capture diag: layer %ux%u fmt %u ms %d, RT %ux%u fmt %u ms %d, DS %ux%u fmt %u ms %d, "
+                "ztest %lu zwrite %lu, depth off this frame %d",
+                g_layerW, g_layerH, static_cast<unsigned>(g_layerFmt), static_cast<int>(g_layerMs),
+                rd.Width, rd.Height, static_cast<unsigned>(rd.Format), static_cast<int>(rd.MultiSampleType),
+                dd.Width, dd.Height, static_cast<unsigned>(dd.Format), static_cast<int>(dd.MultiSampleType),
+                oldZ, oldZw, g_dgnNoDepth ? 1 : 0);
+        }
         d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);   // the world's depth is only read, never changed
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+        if (g_dgnNoDepth)
+            d->SetRenderState(dev, D3DRS_ZENABLE, D3DZB_FALSE);
         HRESULT hrDraw;
         if (c.up)
         {
@@ -1195,6 +1217,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                                               c.primCount);
         else
             hrDraw = SpellAboveRawDrawPrim(dev, c.prim, c.startVertex, c.primCount);
+        if (g_dgnNoDepth)
+            d->SetRenderState(dev, D3DRS_ZENABLE, oldZ);
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
         d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
         const HRESULT hrBack = SpellAboveRawSetRT(dev, 0, curRT);
@@ -1404,6 +1428,8 @@ void SpellAboveFrameBegin()
     if (!g_replaySeen)
         g_nightDarkenedLast = false;
     g_replaySeen = false;
+    g_dgnNoDepth = false;
+    g_dgnCaptureLogged = false;
     g_layerUsed = false;
     g_layerCleared = false;
     g_ffCount = 0;
@@ -1664,6 +1690,8 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     {
         g_dgnLast = Now();
         ++g_dgnN;
+        g_diagLayerDone = false;   // measure the resolved layer's pixels for this diagnostic
+        DiagLayerOnce(dev);
         unsigned changed = 0;
         unsigned long long added = 0;
         bool readOk = false;
@@ -1701,11 +1729,13 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         IDirect3DSurface9* bb = nullptr;
         d->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
         Log("spellabove: composite diag #%u: quad hr=0x%08X, RT==BB %d, rt %ux%u ms %d, DS %ux%u fmt %u ms %d, "
-            "vp %lu,%lu %lux%lu, readback %s, changed px %u, added red %llu",
+            "vp %lu,%lu %lux%lu, readback %s, changed px %u, added red %llu, layer nonzero px %u, depth-off %d, "
+            "seen %u matched %u swallowed %u ff %u models %u cleared %d",
             g_dgnN, hrQuad, bb && bb == oldRT ? 1 : 0, rtD.Width, rtD.Height,
             static_cast<int>(rtD.MultiSampleType), dds.Width, dds.Height, static_cast<unsigned>(dds.Format),
             static_cast<int>(dds.MultiSampleType), full.X, full.Y, full.Width, full.Height,
-            readOk ? "ok" : "failed", changed, added);
+            readOk ? "ok" : "failed", changed, added, g_diagLayerPx, g_dgnNoDepth ? 1 : 0,
+            g_seen, g_matched, g_swallowed, g_ffCount, g_modelCount, g_layerCleared ? 1 : 0);
         if (bb) bb->lpVtbl->Release(bb);
     }
     if (!g_loggedComp)
