@@ -855,6 +855,42 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         rt->lpVtbl->Release(rt);
     }
 
+    // Diagnostic (first composite and one ~3 s later): measure the composite on the GPU. The resolved
+    // layer is read back once, and the render target is read back before and after the quad, so the log
+    // says whether the layer has pixels and whether the quad changed the target.
+    IDirect3DSurface9* g_dgnA = nullptr;
+    IDirect3DSurface9* g_dgnB = nullptr;
+    IDirect3DSurface9* g_dgnSA = nullptr;
+    IDirect3DSurface9* g_dgnSB = nullptr;
+    UINT g_dgnW = 0, g_dgnH = 0;
+    unsigned g_dgnN = 0;
+    double g_dgnLast = 0.0;
+    bool DgnDue()
+    {
+        const double now = Now();
+        return g_dgnN < 4 && (g_dgnN == 0 || (g_dgnLast > 0.0 && now - g_dgnLast >= 3.0));
+    }
+    bool DgnTargets(IDirect3DDevice9* dev, UINT w, UINT h)
+    {
+        if (g_dgnA && g_dgnW == w && g_dgnH == h)
+            return true;
+        SafeRelease(g_dgnA); SafeRelease(g_dgnB); SafeRelease(g_dgnSA); SafeRelease(g_dgnSB);
+        g_dgnW = g_dgnH = 0;
+        auto* dv = dev->lpVtbl;
+        bool ok = SUCCEEDED(dv->CreateRenderTarget(dev, w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_dgnA, nullptr)) && g_dgnA &&
+                  SUCCEEDED(dv->CreateRenderTarget(dev, w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &g_dgnB, nullptr)) && g_dgnB &&
+                  SUCCEEDED(dv->CreateOffscreenPlainSurface(dev, w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &g_dgnSA, nullptr)) && g_dgnSA &&
+                  SUCCEEDED(dv->CreateOffscreenPlainSurface(dev, w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &g_dgnSB, nullptr)) && g_dgnSB;
+        if (!ok)
+        {
+            SafeRelease(g_dgnA); SafeRelease(g_dgnB); SafeRelease(g_dgnSA); SafeRelease(g_dgnSB);
+            return false;
+        }
+        g_dgnW = w;
+        g_dgnH = h;
+        return true;
+    }
+
     bool EnsureLayer(IDirect3DDevice9* dev)
     {
         IDirect3DSurface9* rt = nullptr;
@@ -1386,6 +1422,8 @@ void SpellAboveReset()
     SafeRelease(g_resolveSurf);
     SafeRelease(g_resolveTex);
     SafeRelease(g_compPs);
+    SafeRelease(g_dgnA); SafeRelease(g_dgnB); SafeRelease(g_dgnSA); SafeRelease(g_dgnSB);
+    g_dgnW = g_dgnH = 0; g_dgnN = 0; g_dgnLast = 0.0;
     g_compTried = false;
     g_compOk = false;
     g_layerW = g_layerH = 0;
@@ -1543,6 +1581,9 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     }
     d->GetVertexShaderConstantF(dev, 0, savedVS, kVsConsts);
 
+    // --- diagnostic: the target before the quad -------------------------------------------------------
+    const bool dgn = DgnDue() && rtD.Width && rtD.Height && DgnTargets(dev, rtD.Width, rtD.Height) &&
+                     oldRT && SUCCEEDED(SpellAboveRawStretchRect(dev, oldRT, nullptr, g_dgnA, nullptr, D3DTEXF_NONE));
     // --- add the layer over the whole screen ---------------------------------------------------------
     D3DVIEWPORT9 full = { 0, 0, rtD.Width ? rtD.Width : g_layerW, rtD.Height ? rtD.Height : g_layerH, 0.0f, 1.0f };
     if (!full.Width || !full.Height)
@@ -1619,6 +1660,54 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         hrQuad = SpellAboveRawDrawUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(QuadVertex));
     }
     ++g_composites;
+    if (dgn)
+    {
+        g_dgnLast = Now();
+        ++g_dgnN;
+        unsigned changed = 0;
+        unsigned long long added = 0;
+        bool readOk = false;
+        if (SUCCEEDED(SpellAboveRawStretchRect(dev, oldRT, nullptr, g_dgnB, nullptr, D3DTEXF_NONE)) &&
+            SUCCEEDED(d->GetRenderTargetData(dev, g_dgnA, g_dgnSA)) &&
+            SUCCEEDED(d->GetRenderTargetData(dev, g_dgnB, g_dgnSB)))
+        {
+            D3DLOCKED_RECT la = {}, lb = {};
+            if (SUCCEEDED(g_dgnSA->lpVtbl->LockRect(g_dgnSA, &la, nullptr, D3DLOCK_READONLY)) &&
+                SUCCEEDED(g_dgnSB->lpVtbl->LockRect(g_dgnSB, &lb, nullptr, D3DLOCK_READONLY)))
+            {
+                readOk = true;
+                for (UINT y = 0; y < g_dgnH; ++y)
+                {
+                    const DWORD* ra = reinterpret_cast<const DWORD*>(static_cast<const char*>(la.pBits) + y * la.Pitch);
+                    const DWORD* rb = reinterpret_cast<const DWORD*>(static_cast<const char*>(lb.pBits) + y * lb.Pitch);
+                    for (UINT x = 0; x < g_dgnW; ++x)
+                    {
+                        if (ra[x] != rb[x])
+                        {
+                            ++changed;
+                            const int dr = static_cast<int>((rb[x] >> 16) & 0xFF) - static_cast<int>((ra[x] >> 16) & 0xFF);
+                            added += static_cast<unsigned long long>(dr > 0 ? dr : 0);
+                        }
+                    }
+                }
+                g_dgnSA->lpVtbl->UnlockRect(g_dgnSA);
+                g_dgnSB->lpVtbl->UnlockRect(g_dgnSB);
+            }
+        }
+        IDirect3DSurface9* curDS = nullptr;
+        d->GetDepthStencilSurface(dev, &curDS);
+        D3DSURFACE_DESC dds = {};
+        if (curDS) { curDS->lpVtbl->GetDesc(curDS, &dds); curDS->lpVtbl->Release(curDS); }
+        IDirect3DSurface9* bb = nullptr;
+        d->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+        Log("spellabove: composite diag #%u: quad hr=0x%08X, RT==BB %d, rt %ux%u ms %d, DS %ux%u fmt %u ms %d, "
+            "vp %lu,%lu %lux%lu, readback %s, changed px %u, added red %llu",
+            g_dgnN, hrQuad, bb && bb == oldRT ? 1 : 0, rtD.Width, rtD.Height,
+            static_cast<int>(rtD.MultiSampleType), dds.Width, dds.Height, static_cast<unsigned>(dds.Format),
+            static_cast<int>(dds.MultiSampleType), full.X, full.Y, full.Width, full.Height,
+            readOk ? "ok" : "failed", changed, added);
+        if (bb) bb->lpVtbl->Release(bb);
+    }
     if (!g_loggedComp)
     {
         g_loggedComp = true;
