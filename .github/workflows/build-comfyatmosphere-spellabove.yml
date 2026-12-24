@@ -1,22 +1,24 @@
 name: build-comfyatmosphere-spellabove
 
-# Builds ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere v0.17.1-alpha) with the
-# overlay files in .github/comfy-patches/spellabove-files.zip.
+# Builds the modified ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere v0.17.1-alpha)
+# from the source tree committed in comfyatmosphere/.
 #
-# The overlay carries this fork's non-stock changes: independent water colours ([water] splitColour,
-# seaColour, lakeColour) and a few small fixes. All spell-effect work (the spell layer, the spell 3D
-# lights, their settings and the addon controls) has been removed; the build is checked to be free of it.
+# The source tree carries the dual-channel night post-process:
+#   W  the world buffer, darkened by Night Darkness as before
+#   E  an emissive spell layer: recognized additive spell draws go there on night frames, and are added
+#      back over the darkened world through the world depth, so night does not dim spell effects
+# User settings: [night] keepSpells (0..100, default 100), the addon's "夜间技能亮度" slider and the
+# comfyNightKeepSpells CVar.
 #
 # Usage:
-#   1. keep this repo public
-#   2. files needed:
-#        .github/workflows/build-comfyatmosphere-spellabove.yml   <- this file
-#        .github/comfy-patches/spellabove-files.zip               <- the overlay files
-#   3. Actions -> build-comfyatmosphere-spellabove -> Run workflow
-#   4. download artifact comfyatmos-spellabove.zip from the run page
+#   Actions -> build-comfyatmosphere-spellabove -> Run workflow
+#   Download the artifact comfyatmos-spellabove (comfyatmos.dll, comfyatmos.ini, ComfyAtmosphere/).
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -24,44 +26,27 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout this repo (patch lives here)
+      - name: Checkout this repo
         uses: actions/checkout@v4
 
-      - name: Clone ComfyAtmosphere v0.17.1-alpha (sparse src, addon, cmake)
+      - name: Verify the spell-layer source is present
         shell: bash
         run: |
-          ok=0
-          for i in 1 2 3 4 5; do
-            rm -rf src
-            if git -c core.autocrlf=false -c http.version=HTTP/1.1 clone --branch v0.17.1-alpha --depth 1 --filter=blob:none --sparse https://github.com/aloofbit/comfyatmosphere.git src; then ok=1; break; fi
-            echo "clone failed, retry $i"; sleep 5
-          done
-          if [ "$ok" != "1" ]; then echo "::error::clone comfyatmosphere failed"; exit 1; fi
-          cd src
-          git config core.autocrlf false
-          git config core.eol lf
-          git sparse-checkout set src addon cmake
-          git checkout-index -f -a
-          git log -1 --format='%h %ci %s'
-
-      - name: Overlay the fork's files
-        shell: bash
-        run: |
-          cd src
-          python -m zipfile -e ../.github/comfy-patches/spellabove-files.zip .
-          echo "--- verify overlay ---"
-          grep -n "splitColour" comfyatmos.ini
-          grep -n "splitColour" src/water.cpp
-          echo "--- verify no spell-effect code is left ---"
-          if grep -rniE "spellabove|spelllight|spelltex|spellgeo|SpellAbove|SpellLight|comfySpellLight" CMakeLists.txt comfyatmos.ini src addon; then
-            echo "::error::spell-effect code is still present"; exit 1
-          fi
-          test ! -e src/spellabove.cpp && test ! -e src/spelllight.cpp
+          set -e
+          test -f comfyatmosphere/src/spellabove.cpp
+          test -f comfyatmosphere/src/spelltex.cpp
+          test -f comfyatmosphere/src/spellgeo.cpp
+          grep -n "spellabove.cpp" comfyatmosphere/CMakeLists.txt
+          grep -n "keepSpells" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini
+          grep -n "comfyNightKeepSpells" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "SpellAboveReplay" comfyatmosphere/src/comfyatmos.cpp
+          ! grep -rn "SpellLight\|spelllight" comfyatmosphere/CMakeLists.txt comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spellabove.h
+          echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
         shell: pwsh
         run: |
-          cmake -S src -B build -A Win32
+          cmake -S comfyatmosphere -B build -A Win32
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build (Release)
@@ -74,11 +59,12 @@ jobs:
         shell: bash
         run: |
           set -e
-          ls -l src/comfyatmos.dll
+          ls -l comfyatmosphere/comfyatmos.dll
           rm -rf dist && mkdir -p dist
-          cp src/comfyatmos.dll dist/
-          cp src/comfyatmos.ini dist/
-          cp -r src/addon/ComfyAtmosphere dist/ComfyAtmosphere
+          cp comfyatmosphere/comfyatmos.dll dist/
+          cp comfyatmosphere/comfyatmos.ini dist/
+          cp -r comfyatmosphere/addon/ComfyAtmosphere dist/ComfyAtmosphere
+          sha256sum dist/comfyatmos.dll dist/comfyatmos.ini
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

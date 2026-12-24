@@ -1,0 +1,11 @@
+Build source for GitHub Actions workflow build-comfyatmosphere-spellabove
+Workflow: .github/workflows/build-comfyatmosphere-spellabove.yml (workflow_dispatch)
+Base: aloofbit/comfyatmosphere tag v0.17.1-alpha + this fork's clean-tree fixes (run 51590725689)
+Change: dual-channel night post-process (World + Emissive spell layer)
+  - Night Darkness still multiplies only the world buffer W.
+  - Recognized additive spell draws go to an off-screen emissive layer E at night.
+  - E is depth-tested against the world depth and added back after the night pass / grade.
+  - [night] keepSpells (0..100, default 100), CVar comfyNightKeepSpells,
+    addon slider "夜间技能亮度" under Sky/Night.
+Artifact: comfyatmos-spellabove.zip (comfyatmos.dll, comfyatmos.ini, ComfyAtmosphere/)
+Build: cmake -S . -B build -A Win32 && cmake --build build --config Release
