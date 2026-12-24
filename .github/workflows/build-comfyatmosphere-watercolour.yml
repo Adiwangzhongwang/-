@@ -1,0 +1,90 @@
+name: build-comfyatmosphere-watercolour
+
+# Builds ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere v0.17.1-alpha,
+# commit 73bebaaf2439aa17cc7766bb99bf8513f9aa6ade) with ONLY the independent water colour feature.
+#
+# What the overlay adds: [water] splitColour (a checkbox), seaColour and lakeColour (RGB), the sea and
+# lakes, ponds and rivers each their own deep colour, tuned from the Water tab (Sea Colour / Lake Colour).
+# Nothing else differs from upstream: every other file is left as upstream has it.
+#
+# Usage:
+#   1. keep this repo public
+#   2. files needed:
+#        .github/workflows/build-comfyatmosphere-watercolour.yml   <- this file
+#        .github/comfy-patches/watercolour-files.zip               <- the overlay files
+#   3. Actions -> build-comfyatmosphere-watercolour -> Run workflow
+#   4. download artifact comfyatmos-watercolour.zip from the run page
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout this repo (overlay lives here)
+        uses: actions/checkout@v4
+
+      - name: Clone ComfyAtmosphere v0.17.1-alpha (sparse src, addon, cmake)
+        shell: bash
+        run: |
+          ok=0
+          for i in 1 2 3 4 5; do
+            rm -rf src
+            if git -c core.autocrlf=false -c http.version=HTTP/1.1 clone --branch v0.17.1-alpha --depth 1 --filter=blob:none --sparse https://github.com/aloofbit/comfyatmosphere.git src; then ok=1; break; fi
+            echo "clone failed, retry $i"; sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "::error::clone comfyatmosphere failed"; exit 1; fi
+          cd src
+          git config core.autocrlf false
+          git config core.eol lf
+          git sparse-checkout set src addon cmake
+          git checkout-index -f -a
+          git log -1 --format='%h %ci %s'
+          test "$(git rev-parse HEAD)" = "73bebaaf2439aa17cc7766bb99bf8513f9aa6ade"
+
+      - name: Overlay independent water colour files
+        shell: bash
+        run: |
+          cd src
+          python -m zipfile -e ../.github/comfy-patches/watercolour-files.zip .
+          echo "--- verify overlay ---"
+          grep -n "splitColour" src/config.h
+          grep -n "comfyWaterSplit" src/cvars.cpp
+          grep -n "gLakeDeep" src/water.cpp
+          grep -n "splitColour" comfyatmos.ini
+          grep -n "COMFYATMOSPHERE_WATER_SPLIT" addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          echo "--- verify no spell code ---"
+          if grep -rniE "spellabove|spelllight|spelltex|spellgeo|spellprobe|spellglow|comfySpell" src addon comfyatmos.ini CMakeLists.txt; then
+            echo "::error::spell code found"; exit 1
+          fi
+
+      - name: Configure (CMake, Win32 / MSVC)
+        shell: pwsh
+        run: |
+          cmake -S src -B build -A Win32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build (Release)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -e
+          ls -l src/comfyatmos.dll
+          rm -rf dist && mkdir -p dist
+          cp src/comfyatmos.dll dist/
+          cp src/comfyatmos.ini dist/
+          cp -r src/addon/ComfyAtmosphere dist/ComfyAtmosphere
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: comfyatmos-watercolour
+          path: dist
