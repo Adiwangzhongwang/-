@@ -259,6 +259,7 @@ namespace
     IDirect3DSurface9*  g_layerDepthResolve = nullptr;  // its surface, the StretchRect target
     bool                g_layerDepthOk = true;      // the depth texture exists
     bool                g_layerDepthResolved = false;  // this frame's depth resolve succeeded
+    bool                g_layerDepthDirect = false;    // no MSAA: the depth record is sampled directly
     bool                g_layerDepthResolveFailLogged = false;
 
     IDirect3DStateBlock9* g_sb = nullptr;
@@ -1152,10 +1153,19 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     bool CreateLayerTargets(IDirect3DDevice9* dev, const D3DSURFACE_DESC& desc)
     {
         auto* d = dev->lpVtbl;
-        const D3DMULTISAMPLE_TYPE ms = D3DMULTISAMPLE_NONE;
-        const DWORD q = 0;
+        // Same multisampling as the world target (or 2x when the world is not multisampled): the layer's
+        // depth surface is resolved into an INTZ texture the way depth.cpp resolves the world's depth.
+        D3DMULTISAMPLE_TYPE ms = desc.MultiSampleType != D3DMULTISAMPLE_NONE ? desc.MultiSampleType
+                                                                            : D3DMULTISAMPLE_2_SAMPLES;
+        DWORD q = ms == desc.MultiSampleType ? desc.MultiSampleQuality : 0;
         HRESULT hr = d->CreateRenderTarget(dev, desc.Width, desc.Height, desc.Format, ms, q, FALSE, &g_layerSurf,
                                            nullptr);
+        if (FAILED(hr) && ms != D3DMULTISAMPLE_NONE)
+        {
+            ms = D3DMULTISAMPLE_NONE;
+            q = 0;
+            hr = d->CreateRenderTarget(dev, desc.Width, desc.Height, desc.Format, ms, q, FALSE, &g_layerSurf, nullptr);
+        }
         if (SUCCEEDED(hr))
             hr = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_RENDERTARGET, desc.Format,
                                   D3DPOOL_DEFAULT, &g_resolveTex, nullptr);
@@ -1182,7 +1192,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         g_layerQ = q;
         g_layerCleared = false;   // a new target starts black
         g_layerDepthOk = true;
-        Log("spellabove: spell layer %ux%u format %u multisample %d plain (surface %p, resolve %p)", g_layerW,
+        Log("spellabove: spell layer %ux%u format %u multisample %d (surface %p, resolve %p)", g_layerW,
             g_layerH, static_cast<unsigned>(g_layerFmt), static_cast<int>(g_layerMs), g_layerSurf, g_resolveSurf);
         return true;
     }
@@ -1203,7 +1213,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         rt->lpVtbl->Release(rt);
         if (FAILED(hd) || !desc.Width || !desc.Height)
             return false;
-        if (g_layerSurf && g_layerW == desc.Width && g_layerH == desc.Height && g_layerFmt == desc.Format)
+        const D3DMULTISAMPLE_TYPE wantMs = desc.MultiSampleType != D3DMULTISAMPLE_NONE ? desc.MultiSampleType
+                                                                                        : D3DMULTISAMPLE_2_SAMPLES;
+        if (g_layerSurf && g_layerW == desc.Width && g_layerH == desc.Height && g_layerFmt == desc.Format &&
+            g_layerMs == wantMs)
         {
             g_layerOkFrame = true;
             return true;
@@ -1217,22 +1230,42 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         g_layerW = g_layerH = 0;
         if (!CreateLayerTargets(dev, desc))
             return false;
-        // The layer's depth record, made like the world's multisampled depth in depth.cpp: a plain INTZ
+        // The layer's depth record, made like the world's depth in depth.cpp: a multisampled INTZ
         // DEPTH-STENCIL SURFACE is drawn into, then resolved into a plain INTZ TEXTURE for the composite to
-        // sample. Binding a texture-backed depth surface directly read back ~0.996 everywhere here.
-        HRESULT hdep = d->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, D3DMULTISAMPLE_NONE, 0,
-                                                    FALSE, &g_layerDepth, nullptr);
-        if (SUCCEEDED(hdep) && g_layerDepth)
+        // sample. A non-multisampled texture-backed depth read back ~0.996 everywhere here, and a plain
+        // depth surface cannot be StretchRect-resolved (D3DERR_INVALIDCALL).
+        HRESULT hdep = E_FAIL;
+        g_layerDepthDirect = false;
+        if (g_layerMs != D3DMULTISAMPLE_NONE)
+        {
+            hdep = d->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, g_layerMs, g_layerQ, FALSE,
+                                                &g_layerDepth, nullptr);
+            if (SUCCEEDED(hdep) && g_layerDepth)
+                hdep = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ,
+                                        D3DPOOL_DEFAULT, &g_layerDepthTex, nullptr);
+            if (SUCCEEDED(hdep) && g_layerDepthTex)
+                hdep = g_layerDepthTex->lpVtbl->GetSurfaceLevel(g_layerDepthTex, 0, &g_layerDepthResolve);
+        }
+        else
+        {
             hdep = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ,
                                     D3DPOOL_DEFAULT, &g_layerDepthTex, nullptr);
-        if (SUCCEEDED(hdep) && g_layerDepthTex)
-            hdep = g_layerDepthTex->lpVtbl->GetSurfaceLevel(g_layerDepthTex, 0, &g_layerDepthResolve);
+            if (SUCCEEDED(hdep) && g_layerDepthTex)
+                hdep = g_layerDepthTex->lpVtbl->GetSurfaceLevel(g_layerDepthTex, 0, &g_layerDepthResolve);
+            if (SUCCEEDED(hdep) && g_layerDepthResolve)
+            {
+                g_layerDepth = g_layerDepthResolve;
+                g_layerDepth->lpVtbl->AddRef(g_layerDepth);
+                g_layerDepthDirect = true;
+            }
+        }
         if (FAILED(hdep) || !g_layerDepth || !g_layerDepthTex || !g_layerDepthResolve)
         {
             SafeRelease(g_layerDepthResolve);
             SafeRelease(g_layerDepth);
             SafeRelease(g_layerDepthTex);
             g_layerDepthOk = false;
+            g_layerDepthDirect = false;
             Log("spellabove: no depth target for the layer (hr=0x%08X): the effects are not hidden by what "
                 "stands in front", hdep);
         }
@@ -1262,9 +1295,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     bool CaptureDraw(IDirect3DDevice9* dev, const DrawCall& c)
     {
         ++g_seen;
-        // v24: by day, indoors, in debug views - anywhere Night Darkness does not run - nothing is
-        // intercepted at all: the client's own draw reaches the screen untouched.
-        if (!g_nightDarkenedLast || g_replayBroken)
+        // Spells are layered at day too now: the sun shadows, the fog and the grade would otherwise dim
+        // them in shade just as Night Darkness dimmed them at night.
+        if (g_replayBroken)
             return false;
         if (g_ffCount >= MaxDraws() && g_modelCount >= MaxModels())
             return false;
@@ -1909,10 +1942,9 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     g_nightDarkenedLast = nightDarkened;   // next frame's intercept decision
     if (!g_layerUsed)
         return;
-    // Swallowed draws were not forwarded this frame: compose them even if Night Darkness did not run
-    // (the dusk/dawn edge, one frame), or they would vanish.
-    const bool force = g_swallowed > 0;
-    if (!g_cfg.master || !g_cfg.spellabove.enabled || g_failed || !(nightDarkened || force))
+    // The layer is composed whenever it has anything, at night, by day, in shade or in the one dusk/dawn
+    // frame where Night Darkness did not run: swallowed draws would otherwise vanish.
+    if (!g_cfg.master || !g_cfg.spellabove.enabled || g_failed)
         return;
     if (!EnsureStateBlock(dev) || !g_layerSurf || !g_resolveSurf || !g_resolveTex)
         return;
@@ -1934,9 +1966,17 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     // Resolve the layer's depth record into its sampleable INTZ texture, the same way depth.cpp resolves
     // the world's depth. A failed resolve means "no occlusion" rather than hiding every effect.
     HRESULT hrDepthRes = E_FAIL;
-    if (g_layerDepth && g_layerDepthResolve)
-        hrDepthRes = SpellAboveRawStretchRect(dev, g_layerDepth, nullptr, g_layerDepthResolve, nullptr, D3DTEXF_NONE);
-    g_layerDepthResolved = SUCCEEDED(hrDepthRes) && g_layerDepthTex != nullptr;
+    if (g_layerDepthDirect)
+    {
+        g_layerDepthResolved = g_layerDepthTex != nullptr;
+        hrDepthRes = g_layerDepthResolved ? S_OK : E_FAIL;
+    }
+    else
+    {
+        if (g_layerDepth && g_layerDepthResolve)
+            hrDepthRes = SpellAboveRawStretchRect(dev, g_layerDepth, nullptr, g_layerDepthResolve, nullptr, D3DTEXF_NONE);
+        g_layerDepthResolved = SUCCEEDED(hrDepthRes) && g_layerDepthTex != nullptr;
+    }
     if (!g_layerDepthResolved && !g_layerDepthResolveFailLogged)
     {
         g_layerDepthResolveFailLogged = true;
