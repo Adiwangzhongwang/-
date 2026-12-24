@@ -23,14 +23,15 @@
 //            The draw is made into an off-screen layer render target with the client's own pipeline
 //            state, streams and indices, straight through the device's functions (comfyatmos.cpp's
 //            SpellAboveRaw*): no geometry is copied or read back, no buffer is Locked, and the draw is
-//            rasterised once instead of twice ([spellabove] single). The layer's draws write their z into
-//            the layer's own depth texture (depth test LESSEQUAL, depth write on, so the nearest effect
-//            depth is kept).
+//            rasterised once instead of twice ([spellabove] single). The layer has its own plain INTZ
+//            depth texture; at the frame's first spell draw the world's depth (the client's bound depth
+//            surface) is copied into it, and the layer's draws test against that snapshot (LESSEQUAL,
+//            no depth write), so fragments behind a wall or a body never reach the layer - exactly as the
+//            client's own spell draws are tested against the world's depth buffer.
 //   compose  After LampGlowDraw (the night's darkness and the lamps), the rays, the beacons and the
 //            saturation, on the back buffer that now holds the finished world: the layer is resolved and
 //            added over the whole screen with ONE/ONE blending, then the device state is put back. The
-//            composite shader keeps the layer's pixels that are not behind the world depth (what stood
-//            in front of the effect hides it).
+//            composite is a plain additive copy: the layer already holds only what the world does not hide.
 //
 // By day, indoors and in debug views Night Darkness does not run (LampGlowNightDarkened is false), the
 // world was not darkened, and no draw is intercepted: the client's own draw reaches the screen untouched.
@@ -88,6 +89,15 @@
 //     layer's colour by it;
 //   * the v33 read-back stays for this one build so the log shows whether the recorded depth now lands in
 //     front of the world at the pixels where the layer has colour.
+//
+// v37 (layer9): the compare in the composite shader kept every pixel in the field (the effects showed,
+// and showed through walls and bodies). The depth test moves back into the layer's own pass, where the
+// client's depth test is known to work: at the frame's first spell draw the world's depth is copied
+// (StretchRect, outside a scene) from the client's bound depth surface into the layer's plain INTZ depth
+// texture, and every layered draw tests LESSEQUAL against that snapshot with depth writes off. The
+// composite is a plain additive copy again. The depth probe stays on the diagnostic frames: it reads both
+// depth textures back (worldDepth, layerDepth) so the log shows what they hold and how many pixels the
+// old compare would hide.
 
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -757,6 +767,9 @@ namespace
     DWORD              g_layerQ = 0;
     bool               g_layerUsed = false;
     bool               g_layerCleared = false;
+    bool               g_layerSnapOk = false;   // this frame's layer depth holds the world's depth (snapshot)
+    bool               g_loggedSnap = false;
+    bool               g_loggedSnapFail = false;
     bool               g_loggedComp = false;
     bool               g_loggedLayerErr = false;
     bool               g_loggedBlendSkip = false;
@@ -765,21 +778,36 @@ namespace
     IDirect3DPixelShader9*  g_compPs = nullptr;
     bool                    g_compTried = false;
     bool                    g_compOk = false;
+    IDirect3DPixelShader9*  g_probePs = nullptr;
+    bool                    g_probeTried = false;
+    bool                    g_probeOk = false;
 
     struct QuadVertex { float x, y, z, rhw, u, v; };
 
+    // The layer's draws are depth-tested against the world's own depth (snapshotted into the layer's depth
+    // texture at the frame's first spell draw, see CaptureDraw), so the layer already holds only the effects
+    // the world does not hide: the composite is a plain additive copy of the layer.
     const char kCompPsHlsl[] = R"HLSL(
-sampler2D s0 : register(s0);   // the spell layer's colour
-sampler2D s1 : register(s1);   // the effects' depth (the layer's own INTZ depth, nearest fragment)
-sampler2D s2 : register(s2);   // the world's depth (depth.cpp's resolved INTZ world depth)
-float4 gS : register(c0);      // x: share of the layer kept (0..1): [night] keepSpells; y: depth epsilon
+sampler2D s0 : register(s0);   // the spell layer's colour (already depth-tested against the world)
+float4 gS : register(c0);      // x: share of the layer kept (0..1): [night] keepSpells
 float4 main(float2 uv : TEXCOORD0) : COLOR
 {
     float4 c = tex2D(s0, uv);
+    return float4(c.rgb * gS.x, 0.0);
+}
+)HLSL";
+
+    // Diagnostic only: reads the two depth textures back through a quad so the log can say what they hold.
+    const char kProbePsHlsl[] = R"HLSL(
+sampler2D s1 : register(s1);   // the layer's depth (world depth snapshot, or cleared to 1.0)
+sampler2D s2 : register(s2);   // the world's resolved depth (or the layer's when absent)
+float4 gS : register(c0);      // y: depth epsilon
+float4 main(float2 uv : TEXCOORD0) : COLOR
+{
     float ld = tex2D(s1, uv).r;
     float wd = tex2D(s2, uv).r;
-    float vis = (ld <= wd + gS.y) ? 1.0 : 0.0;   // behind the world (a wall, a body): hidden
-    return float4(c.rgb * (gS.x * vis), 0.0);
+    float vis = (ld <= wd + gS.y) ? 1.0 : 0.0;
+    return float4(wd, ld, vis, 1.0);
 }
 )HLSL";
 
@@ -817,6 +845,23 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         g_compOk = g_compPs != nullptr;
         Log("spellabove: composite shader %s (ps %p)", g_compOk ? "compiled" : "FAILED", g_compPs);
         return g_compOk;
+    }
+
+    bool EnsureProbeShader(IDirect3DDevice9* dev)
+    {
+        if (g_probeTried)
+            return g_probeOk;
+        g_probeTried = true;
+        auto* d = dev->lpVtbl;
+        if (OgBlob* code = CompileShader(kProbePsHlsl, "spellabove_probe_ps", "ps_3_0"))
+        {
+            if (FAILED(d->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_probePs)))
+                g_probePs = nullptr;
+            code->lpVtbl->Release(code);
+        }
+        g_probeOk = g_probePs != nullptr;
+        Log("spellabove: probe shader %s (ps %p)", g_probeOk ? "compiled" : "FAILED", g_probePs);
+        return g_probeOk;
     }
 
     // One-time diagnostic (the first composite only): how many pixels of the resolved layer are not black.
@@ -1192,6 +1237,35 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
         IDirect3DSurface9* oldDS = nullptr;
         d->GetDepthStencilSurface(dev, &oldDS);
+        // First spell draw of the frame: copy the world's depth (the client's bound depth surface, which the
+        // world was just drawn into) into the layer's plain INTZ depth. The layer's draws are then tested
+        // against the world in hardware, exactly as the client's own draws are (the client's depth buffer
+        // holds the world's geometry, not the effects), so fragments behind a wall or a body never reach
+        // the layer. StretchRect on depth must run outside a scene (DXVK): the scene is ended for it.
+        if (!g_layerCleared)
+        {
+            g_layerSnapOk = false;
+            if (oldDS && g_layerDepthSurf)
+            {
+                D3DSURFACE_DESC dd = {};
+                oldDS->lpVtbl->GetDesc(oldDS, &dd);
+                const bool inScene = SUCCEEDED(d->EndScene(dev));
+                const HRESULT hrSnap = d->StretchRect(dev, oldDS, nullptr, g_layerDepthSurf, nullptr, D3DTEXF_NONE);
+                if (inScene)
+                    d->BeginScene(dev);
+                g_layerSnapOk = SUCCEEDED(hrSnap);
+                if (!g_loggedSnap || (!g_layerSnapOk && !g_loggedSnapFail))
+                {
+                    g_loggedSnap = true;
+                    if (!g_layerSnapOk)
+                        g_loggedSnapFail = true;
+                    Log("spellabove: layer depth snapshot: client depth %ux%u fmt %u ms %d -> layer %ux%u INTZ: "
+                        "hr=0x%08X (%s)", dd.Width, dd.Height, static_cast<unsigned>(dd.Format),
+                        static_cast<int>(dd.MultiSampleType), g_layerW, g_layerH, hrSnap,
+                        g_layerSnapOk ? "ok" : "failed, effects drawn without occlusion");
+                }
+            }
+        }
         const HRESULT hrSet = SpellAboveRawSetRT(dev, 0, g_layerSurf);
         const HRESULT hrSetDS = SUCCEEDED(hrSet) ? SpellAboveRawSetDS(dev, g_layerDepthSurf) : hrSet;
         if (FAILED(hrSet) || FAILED(hrSetDS))
@@ -1210,7 +1284,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
             if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
             d->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0x00000000u, 1.0f, 0);
-            d->Clear(dev, 0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+            if (!g_layerSnapOk)
+                d->Clear(dev, 0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
             if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, oldScis);
             if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
         }
@@ -1231,9 +1306,20 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                 g_layerW, g_layerH, static_cast<unsigned>(g_layerFmt), rd.Width, rd.Height,
                 static_cast<unsigned>(rd.Format), static_cast<int>(rd.MultiSampleType), oldZ, oldFunc, oldZw);
         }
-        d->SetRenderState(dev, D3DRS_ZENABLE, TRUE);
-        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, TRUE);
-        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        if (g_layerSnapOk)
+        {
+            // Test against the world's depth snapshot, write nothing: the snapshot stays the world's depth,
+            // and the effects do not hide one another (the client's own spell draws write no depth either).
+            d->SetRenderState(dev, D3DRS_ZENABLE, TRUE);
+            d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+            d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+        }
+        else
+        {
+            // No readable world depth: draw the effects as they are, without occlusion.
+            d->SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+        }
         d->SetRenderState(dev, D3DRS_DEPTHBIAS, 0);
         d->SetRenderState(dev, D3DRS_SLOPESCALEDEPTHBIAS, 0);
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
@@ -1468,6 +1554,7 @@ void SpellAboveFrameBegin()
     g_replaySeen = false;
     g_layerUsed = false;
     g_layerCleared = false;
+    g_layerSnapOk = false;
     g_ffCount = 0;
     g_modelCount = 0;
     g_swallowed = 0;
@@ -1486,10 +1573,16 @@ void SpellAboveReset()
     SafeRelease(g_resolveSurf);
     SafeRelease(g_resolveTex);
     SafeRelease(g_compPs);
+    SafeRelease(g_probePs);
     SafeRelease(g_dgnA); SafeRelease(g_dgnB); SafeRelease(g_dgnSA); SafeRelease(g_dgnSB);
     g_dgnW = g_dgnH = 0; g_dgnN = 0; g_dgnLast = 0.0;
     g_compTried = false;
     g_compOk = false;
+    g_probeTried = false;
+    g_probeOk = false;
+    g_layerSnapOk = false;
+    g_loggedSnap = false;
+    g_loggedSnapFail = false;
     g_layerW = g_layerH = 0;
     g_layerFmt = D3DFMT_UNKNOWN;
     g_layerMs = D3DMULTISAMPLE_NONE;
@@ -1793,6 +1886,79 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
             readOk ? "ok" : "failed", changed, added, g_diagLayerPx,
             g_seen, g_matched, g_swallowed, g_ffCount, g_modelCount, g_layerCleared ? 1 : 0);
         if (bb) bb->lpVtbl->Release(bb);
+
+        // --- diagnostic: what the depth textures hold (read back through a probe quad into g_dgnA) ---------
+        unsigned wdZero = 0, wdFull = 0, ldZero = 0, ldFull = 0, ldMid = 0, visOff = 0;
+        double sumWd = 0.0, sumLd = 0.0;
+        bool probeOk = false;
+        D3DSURFACE_DESC wdesc = {};
+        if (worldDepth) worldDepth->lpVtbl->GetLevelDesc(worldDepth, 0, &wdesc);
+        if (g_dgnW && g_dgnH && EnsureProbeShader(dev))
+        {
+            IDirect3DSurface9* dsBefore = nullptr;
+            d->GetDepthStencilSurface(dev, &dsBefore);
+            d->SetRenderTarget(dev, 0, g_dgnA);
+            d->SetDepthStencilSurface(dev, nullptr);
+            d->SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
+            d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
+            d->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
+            d->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+            D3DVIEWPORT9 pv = { 0, 0, g_dgnW, g_dgnH, 0.0f, 1.0f };
+            d->SetViewport(dev, &pv);
+            d->SetVertexShader(dev, nullptr);
+            d->SetPixelShader(dev, g_probePs);
+            const float pk[4] = { 0.0f, depthEps, 0.0f, 0.0f };
+            d->SetPixelShaderConstantF(dev, 0, pk, 1);
+            const float pw = static_cast<float>(g_dgnW) - 0.5f, ph = static_cast<float>(g_dgnH) - 0.5f;
+            const QuadVertex qp[4] = {
+                { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
+                {  pw,   -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
+                { -0.5f,  ph,   0.0f, 1.0f, 0.0f, 1.0f },
+                {  pw,   ph,   0.0f, 1.0f, 1.0f, 1.0f },
+            };
+            d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+            const HRESULT hrP = SpellAboveRawDrawUP(dev, D3DPT_TRIANGLESTRIP, 2, qp, sizeof(QuadVertex));
+            if (SUCCEEDED(hrP) && SUCCEEDED(d->GetRenderTargetData(dev, g_dgnA, g_dgnSA)))
+            {
+                D3DLOCKED_RECT lp = {};
+                if (SUCCEEDED(g_dgnSA->lpVtbl->LockRect(g_dgnSA, &lp, nullptr, D3DLOCK_READONLY)))
+                {
+                    probeOk = true;
+                    for (UINT y = 0; y < g_dgnH; ++y)
+                    {
+                        const DWORD* row = reinterpret_cast<const DWORD*>(static_cast<const char*>(lp.pBits) + y * lp.Pitch);
+                        for (UINT x = 0; x < g_dgnW; ++x)
+                        {
+                            const DWORD px = row[x];
+                            const unsigned wr = (px >> 16) & 0xFF, lr = (px >> 8) & 0xFF, br = px & 0xFF;
+                            if (wr == 0) ++wdZero; else if (wr == 255) ++wdFull;
+                            if (lr == 0) ++ldZero; else if (lr == 255) ++ldFull; else ++ldMid;
+                            if (br < 128) ++visOff;
+                            sumWd += wr / 255.0;
+                            sumLd += lr / 255.0;
+                        }
+                    }
+                    g_dgnSA->lpVtbl->UnlockRect(g_dgnSA);
+                }
+            }
+            d->SetRenderTarget(dev, 0, oldRT);
+            d->SetDepthStencilSurface(dev, dsBefore);
+            if (dsBefore) dsBefore->lpVtbl->Release(dsBefore);
+        }
+        const double np = static_cast<double>(g_dgnW) * static_cast<double>(g_dgnH);
+        Log("spellabove: depth probe #%u: worldDepth %p (%ux%u fmt %u ms %d) layerDepth %p snap %d eps %.4f, probe %s: "
+            "px %.0f, wd zero %u full %u avg %.4f; ld zero %u full %u mid %u avg %.4f; compare hides %u",
+            g_dgnN, worldDepth, wdesc.Width, wdesc.Height, static_cast<unsigned>(wdesc.Format),
+            static_cast<int>(wdesc.MultiSampleType), g_layerDepthTex, g_layerSnapOk ? 1 : 0, depthEps,
+            probeOk ? "ok" : "failed", np, wdZero, wdFull, np > 0.0 ? sumWd / np : 0.0, ldZero, ldFull, ldMid,
+            np > 0.0 ? sumLd / np : 0.0, visOff);
     }
     if (!g_loggedComp)
     {
