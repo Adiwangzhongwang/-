@@ -210,58 +210,6 @@ namespace
     bool                          g_replayBroken = false;  // CreateStateBlock failed: never intercept, the layer can't compose
     unsigned                      g_invApply = 0, g_invMul = 0, g_invReset = 0, g_invOther = 0;
 
-    // The spell layer: an off-screen target the same size, format and multisample as the render target the
-    // world draws into, cleared to black once a frame, with every intercepted spell draw made into it with
-    // the client's own state (the world's depth stays bound). At compose time it is resolved into a
-    // non-multisampled texture of the same format and added over the screen.
-    IDirect3DSurface9* g_layerSurf = nullptr;
-    IDirect3DTexture9* g_resolveTex = nullptr;
-    IDirect3DSurface9* g_resolveSurf = nullptr;
-    UINT               g_layerW = 0, g_layerH = 0;
-    D3DFORMAT          g_layerFmt = D3DFMT_UNKNOWN;
-    D3DMULTISAMPLE_TYPE g_layerMs = D3DMULTISAMPLE_NONE;
-    DWORD              g_layerQ = 0;
-    bool               g_layerUsed = false;        // a draw went into the layer this frame
-    bool               g_layerCleared = false;     // the layer was cleared this frame
-    bool               g_loggedLayerFail = false;
-    bool               g_loggedRedirect = false;
-    bool               g_loggedResolveFail = false;
-    bool               g_loggedBlendSkip = false;
-    unsigned long long g_layerCheckedFrame = ~0ull;   // EnsureLayer's RT check runs once per frame
-    bool               g_layerOkFrame = false;
-
-    const D3DFORMAT kINTZ = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
-
-    // v26/v32: the composite is a shader quad (every other pass of the mod is one; the fixed-function
-    // XYZRHW quad of v24/v25 drew nothing under DXVK), and v32's pixel shader also applies the world's
-    // depth to hide the effects behind what is in front.
-    IDirect3DVertexShader9* g_compVs = nullptr;
-    IDirect3DPixelShader9*  g_compPs = nullptr;
-    bool                    g_compTried = false;
-    bool                    g_compOk = false;
-
-    // v33 diagnostics: a pixel shader that samples the three composite textures into colour (layer depth,
-    // world depth, the compare, layer colour red) and a plain A8R8G8B8 target + system surface to read it
-    // back from. Log only: the read-back runs on a few frames, never in the composite path.
-    IDirect3DPixelShader9*  g_diagPs = nullptr;
-    IDirect3DSurface9*      g_diagRT = nullptr;
-    IDirect3DSurface9*      g_diagSys = nullptr;
-    UINT                    g_diagW = 0, g_diagH = 0;
-    D3DFORMAT               g_diagFmt = D3DFMT_UNKNOWN;
-    unsigned                g_diagN = 0;
-    double                  g_diagLast = 0.0;
-    bool                    g_loggedComp = false;
-
-    // v32: the layer's depth record. A plain INTZ depth TEXTURE (D3DUSAGE_DEPTHSTENCIL, like depth.cpp's
-    // world depth): bound as the layer's depth surface while the layer is drawn into, and sampled by the
-    // composite shader afterwards (s1). The layer's draws write their z into it (ZFUNC ALWAYS, ZWRITE on).
-    IDirect3DSurface9*  g_layerDepth = nullptr;     // plain INTZ depth surface the layer draws into
-    IDirect3DTexture9*  g_layerDepthTex = nullptr;  // plain INTZ texture the depth is resolved into, sampled by the composite
-    IDirect3DSurface9*  g_layerDepthResolve = nullptr;  // its surface, the StretchRect target
-    bool                g_layerDepthOk = true;      // the depth texture exists
-    bool                g_layerDepthResolved = false;  // this frame's depth resolve succeeded
-    bool                g_layerDepthDirect = false;    // no MSAA: the depth record is sampled directly
-    bool                g_layerDepthResolveFailLogged = false;
 
     IDirect3DStateBlock9* g_sb = nullptr;
     bool                  g_failed = false;
@@ -273,7 +221,7 @@ namespace
     UINT               g_bbW = 0, g_bbH = 0;
     unsigned           g_seen = 0, g_matched = 0, g_ffN = 0, g_modelN = 0, g_vsN = 0, g_upN = 0;
     unsigned           g_skipModel = 0, g_modelMiss = 0, g_skipBlend = 0, g_layerFail = 0;
-    unsigned           g_composites = 0, g_layerResolveFail = 0;
+    unsigned           g_layerResolveFail = 0;
     unsigned           g_capHit = 0, g_capHitModel = 0, g_frames = 0;
     unsigned long long g_replayCalls = 0, g_replayDark = 0, g_replayNoCaps = 0;
     double             g_capMs = 0.0, g_compositeMs = 0.0;
@@ -785,227 +733,155 @@ namespace
         return true;
     }
 
-    // --- deferred replay (v35) -----------------------------------------------------------------------
-    // A matched spell draw is not forwarded. Its pipeline state (the shadow), its streams and, for a
-    // user-pointer draw, a copy of its vertices are kept here, and the draw is made once at the end of
-    // the frame instead (SpellAboveReplay): over the finished, darkened world, with the world's own depth
-    // buffer bound and the hardware depth test on. That test is the client's own, against the very depth
-    // buffer the draw was first tested against, so occlusion is exact (ground, walls, models drawn after
-    // the spell, multisampled or not) with no depth comparison in a shader and no layer to resolve.
-    struct DeferredDraw
-    {
-        DrawCall c = {};
-        IDirect3DVertexShader9* vs = nullptr;
-        IDirect3DPixelShader9* ps = nullptr;
-        IDirect3DVertexDeclaration9* decl = nullptr;
-        DWORD fvf = 0;
-        IDirect3DBaseTexture9* tex[kStages] = {};
-        D3DMATRIX world = {}, view = {}, proj = {}, texXf[kStages] = {};
-        DWORD rs[kRsCount] = {};
-        DWORD tss[kStages][kTssCount] = {};
-        DWORD samp[kStages][kSampCount] = {};
-        D3DLIGHT9 lights[8] = {};
-        BOOL lightOn[8] = {};
-        float vsConsts[kVsConsts * 4] = {};
-        float psConsts[kMaxPsConsts * 4] = {};
-        UINT psConstN = 0;
-        bool haveVs = false, havePs = false, haveLights = false;
-        D3DVIEWPORT9 vp = {};
-        std::vector<unsigned char> upVerts, upIdx;
+    // --- the spell layer (v36) ------------------------------------------------------------------------
+    // A matched additive spell draw is rasterised once, right now, into an off-screen layer the size,
+    // format and sample count of the world target, with the client's own state, streams and indices (so
+    // its vertices are the live ones, nothing is locked, copied or replayed) and the world's own depth
+    // buffer bound for the depth test: the hardware hides the fragments behind whatever already stands in
+    // front, exactly as the client's draw was tested. The layer is cleared to black on the frame's first
+    // spell draw. In FireRays, after the night's darkness, the shadow, the fog, the lamps, the rays and the
+    // saturation, the layer is resolved to a texture and added over the whole screen with ONE/ONE
+    // blending: the effects keep their daytime brightness, with no depth texture, no comparison and no
+    // read-back.
+    IDirect3DSurface9* g_layerSurf = nullptr;    // the layer target: as the world target (size, format, ms)
+    IDirect3DTexture9* g_resolveTex = nullptr;   // the resolved layer, sampled by the composite quad
+    IDirect3DSurface9* g_resolveSurf = nullptr;
+    UINT               g_layerW = 0, g_layerH = 0;
+    D3DFORMAT          g_layerFmt = D3DFMT_UNKNOWN;
+    D3DMULTISAMPLE_TYPE g_layerMs = D3DMULTISAMPLE_NONE;
+    DWORD              g_layerQ = 0;
+    bool               g_layerUsed = false;
+    bool               g_layerCleared = false;
+    bool               g_loggedComp = false;
+    bool               g_loggedLayerErr = false;
+    bool               g_loggedBlendSkip = false;
+    unsigned           g_composites = 0, g_captureFail = 0;
+
+    IDirect3DVertexShader9* g_compVs = nullptr;
+    IDirect3DPixelShader9*  g_compPs = nullptr;
+    bool                    g_compTried = false;
+    bool                    g_compOk = false;
+
+    struct CompVert { float x, y, z, u, v; };
+    const CompVert kCompQuad[4] = {
+        { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
+        {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },
+        { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
+        {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
     };
 
-    std::vector<DeferredDraw> g_def;
-    bool     g_loggedLostDeferred = false;
-    bool     g_loggedReplay = false;
-    bool     g_loggedDepthOff = false;
-    unsigned g_replayDrawFail = 0;
+    const char kCompVsHlsl[] = R"HLSL(
+struct VSOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VSOut main(float4 pos : POSITION, float2 uv : TEXCOORD0)
+{
+    VSOut o;
+    o.pos = pos;
+    o.uv = uv;
+    return o;
+}
+)HLSL";
 
-    void ReleaseDeferred(DeferredDraw& d)
-    {
-        if (d.vs) d.vs->lpVtbl->Release(d.vs);
-        if (d.ps) d.ps->lpVtbl->Release(d.ps);
-        if (d.decl) d.decl->lpVtbl->Release(d.decl);
-        for (int s = 0; s < kStages; ++s)
-            if (d.tex[s]) d.tex[s]->lpVtbl->Release(d.tex[s]);
-        d.vs = nullptr;
-        d.ps = nullptr;
-        d.decl = nullptr;
-        for (int s = 0; s < kStages; ++s)
-            d.tex[s] = nullptr;
-    }
+    const char kCompPsHlsl[] = R"HLSL(
+sampler2D s0 : register(s0);
+float4 gS : register(c0);   // x: share of the layer kept (0..1): [night] keepSpells
+float4 main(float2 uv : TEXCOORD0) : COLOR
+{
+    float4 c = tex2D(s0, uv);
+    return float4(c.rgb * gS.x, 0.0);
+}
+)HLSL";
 
-    void DropDeferred()
+    OgBlob* CompileShader(const char* src, const char* name, const char* profile)
     {
-        for (size_t i = 0; i < g_def.size(); ++i)
-            ReleaseDeferred(g_def[i]);
-        g_def.clear();
-    }
-
-    // The draw's vertices and indices copied into our own memory, turned into a user-pointer draw
-    // (DrawPrimitiveUP / DrawIndexedPrimitiveUP): the client's dynamic vertex and index buffers are
-    // rewritten later in the same frame, so by the time the replay runs they can hold other geometry
-    // (measured 2026-12-25: spells, ground fields and the login screen's torch glows flashed garbage).
-    bool CopyDrawGeometry(IDirect3DDevice9* dev, const DrawCall& c, DeferredDraw& d)
-    {
-        (void)dev;
-        if (c.up)
+        auto compile = reinterpret_cast<PFN_D3DCompile>(CompilerProc("D3DCompile"));
+        if (!compile)
+            return nullptr;
+        OgBlob* code = nullptr;
+        OgBlob* errs = nullptr;
+        const HRESULT hr = compile(src, strlen(src), name, nullptr, nullptr, "main", profile, 0, 0, &code, &errs);
+        if (FAILED(hr) || !code)
         {
-            const UINT stride = c.upStride;
-            const UINT nv = c.upIdx ? c.numVertices : VertsOf(c.prim, c.primCount);
-            if (!c.upVerts || !stride || !nv || static_cast<unsigned long long>(nv) * stride > (4ull << 20))
-                return false;
-            const unsigned char* p = static_cast<const unsigned char*>(c.upVerts);
-            d.upVerts.assign(p, p + static_cast<size_t>(nv) * stride);
-            d.c.upVerts = d.upVerts.data();
-            if (c.upIdx)
-            {
-                const UINT ni = VertsOf(c.prim, c.primCount);
-                const UINT isz = c.upIdxFmt == D3DFMT_INDEX32 ? 4u : 2u;
-                if (!ni || !c.upIndices || (c.upIdxFmt != D3DFMT_INDEX16 && c.upIdxFmt != D3DFMT_INDEX32) ||
-                    static_cast<unsigned long long>(ni) * isz > (4ull << 20))
-                    return false;
-                const unsigned char* q = static_cast<const unsigned char*>(c.upIndices);
-                d.upIdx.assign(q, q + static_cast<size_t>(ni) * isz);
-                d.c.upIndices = d.upIdx.data();
-            }
+            Log("spellabove: %s failed to compile hr=0x%08X: %s", name, hr,
+                errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : "(no message)");
+            if (code) code->lpVtbl->Release(code);
+            code = nullptr;
+        }
+        if (errs) errs->lpVtbl->Release(errs);
+        return code;
+    }
+
+    bool EnsureCompositeShaders(IDirect3DDevice9* dev)
+    {
+        if (g_compTried)
+            return g_compOk;
+        g_compTried = true;
+        auto* d = dev->lpVtbl;
+        if (OgBlob* code = CompileShader(kCompVsHlsl, "spellabove_comp_vs", "vs_3_0"))
+        {
+            if (FAILED(d->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_compVs)))
+                g_compVs = nullptr;
+            code->lpVtbl->Release(code);
+        }
+        if (OgBlob* code = CompileShader(kCompPsHlsl, "spellabove_comp_ps", "ps_3_0"))
+        {
+            if (FAILED(d->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_compPs)))
+                g_compPs = nullptr;
+            code->lpVtbl->Release(code);
+        }
+        g_compOk = g_compVs != nullptr && g_compPs != nullptr;
+        Log("spellabove: composite shaders %s (vs %p ps %p)", g_compOk ? "compiled" : "FAILED", g_compVs, g_compPs);
+        return g_compOk;
+    }
+
+    bool EnsureLayer(IDirect3DDevice9* dev)
+    {
+        IDirect3DSurface9* rt = nullptr;
+        if (FAILED(dev->lpVtbl->GetRenderTarget(dev, 0, &rt)) || !rt)
+            return false;
+        D3DSURFACE_DESC desc = {};
+        const HRESULT hrDesc = rt->lpVtbl->GetDesc(rt, &desc);
+        rt->lpVtbl->Release(rt);
+        if (FAILED(hrDesc))
+            return false;
+        if (g_layerSurf && g_resolveTex && g_resolveSurf && g_layerW == desc.Width && g_layerH == desc.Height &&
+            g_layerFmt == desc.Format && g_layerMs == desc.MultiSampleType)
             return true;
-        }
-        IDirect3DVertexBuffer9* vb = g_sh.vb;
-        const UINT stride = g_sh.vbStride;
-        if (!vb || !stride)
-            return false;
-        long long first = 0;
-        UINT nv = 0;
-        if (c.indexed)
+        SafeRelease(g_layerSurf);
+        SafeRelease(g_resolveSurf);
+        SafeRelease(g_resolveTex);
+        g_layerW = g_layerH = 0;
+        g_layerFmt = D3DFMT_UNKNOWN;
+        g_layerMs = D3DMULTISAMPLE_NONE;
+        g_layerQ = 0;
+        auto* d = dev->lpVtbl;
+        HRESULT hr = d->CreateRenderTarget(dev, desc.Width, desc.Height, desc.Format, desc.MultiSampleType,
+                                           desc.MultiSampleQuality, FALSE, &g_layerSurf, nullptr);
+        if (SUCCEEDED(hr) && g_layerSurf)
+            hr = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_RENDERTARGET, desc.Format,
+                                  D3DPOOL_DEFAULT, &g_resolveTex, nullptr);
+        if (SUCCEEDED(hr) && g_resolveTex)
+            hr = g_resolveTex->lpVtbl->GetSurfaceLevel(g_resolveTex, 0, &g_resolveSurf);
+        if (FAILED(hr) || !g_layerSurf || !g_resolveTex || !g_resolveSurf)
         {
-            first = static_cast<long long>(c.baseVertex) + static_cast<long long>(c.minIndex);
-            nv = c.numVertices;
-        }
-        else
-        {
-            first = c.startVertex;
-            nv = VertsOf(c.prim, c.primCount);
-            if (!nv) nv = c.vertexCount;
-        }
-        if (first < 0 || !nv || static_cast<unsigned long long>(nv) * stride > (4ull << 20))
-            return false;
-        const unsigned long long off = static_cast<unsigned long long>(g_sh.vbOff) +
-                                       static_cast<unsigned long long>(first) * stride;
-        if (off > 0xFFFFFFFFull)
-            return false;
-        const UINT bytes = nv * stride;
-        void* p = nullptr;
-        if (FAILED(vb->lpVtbl->Lock(vb, static_cast<UINT>(off), bytes, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
-            return false;
-        const unsigned char* src = static_cast<const unsigned char*>(p);
-        d.upVerts.assign(src, src + bytes);
-        vb->lpVtbl->Unlock(vb);
-        d.c.up = true;
-        d.c.upStride = stride;
-        d.c.upVerts = d.upVerts.data();
-        d.c.upIdx = false;
-        d.c.indexed = false;
-        d.c.baseVertex = 0;
-        if (c.indexed)
-        {
-            IDirect3DIndexBuffer9* ib = g_sh.ib;
-            D3DINDEXBUFFER_DESC idesc = {};
-            if (!ib || FAILED(ib->lpVtbl->GetDesc(ib, &idesc)))
-                return false;
-            if (idesc.Format != D3DFMT_INDEX16 && idesc.Format != D3DFMT_INDEX32)
-                return false;
-            const UINT isz = idesc.Format == D3DFMT_INDEX32 ? 4u : 2u;
-            const UINT ni = VertsOf(c.prim, c.primCount);
-            if (!ni || static_cast<unsigned long long>(ni) * isz > (4ull << 20) ||
-                static_cast<unsigned long long>(c.startIndex) * isz > 0xFFFFFFFFull)
-                return false;
-            const UINT ibytes = ni * isz;
-            p = nullptr;
-            if (FAILED(ib->lpVtbl->Lock(ib, c.startIndex * isz, ibytes, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
-                return false;
-            d.upIdx.resize(ibytes);
-            const unsigned char* q = static_cast<const unsigned char*>(p);
-            for (UINT k = 0; k < ni; ++k)
+            SafeRelease(g_layerSurf);
+            SafeRelease(g_resolveSurf);
+            SafeRelease(g_resolveTex);
+            if (!g_loggedLayerErr)
             {
-                if (isz == 4)
-                {
-                    DWORD v = 0;
-                    std::memcpy(&v, q + static_cast<size_t>(k) * 4, 4);
-                    v -= c.minIndex;
-                    std::memcpy(d.upIdx.data() + static_cast<size_t>(k) * 4, &v, 4);
-                }
-                else
-                {
-                    WORD v = 0;
-                    std::memcpy(&v, q + static_cast<size_t>(k) * 2, 2);
-                    v = static_cast<WORD>(v - c.minIndex);
-                    std::memcpy(d.upIdx.data() + static_cast<size_t>(k) * 2, &v, 2);
-                }
+                g_loggedLayerErr = true;
+                Log("spellabove: no spell layer for %ux%u fmt %u ms %d (hr=0x%08X): effects stay as the client drew them",
+                    desc.Width, desc.Height, static_cast<unsigned>(desc.Format), static_cast<int>(desc.MultiSampleType), hr);
             }
-            ib->lpVtbl->Unlock(ib);
-            d.c.upIdx = true;
-            d.c.upIdxFmt = idesc.Format;
-            d.c.upMinVertex = 0;
-            d.c.upIndices = d.upIdx.data();
-        }
-        return true;
-    }
-
-    bool DeferDraw(IDirect3DDevice9* dev, const DrawCall& c)
-    {
-        if (!g_sh.valid)
-            ShadowResync(dev);
-        const int rLight = RsSlotOf(D3DRS_LIGHTING);
-        const bool lit = rLight >= 0 && g_sh.rs[rLight] != 0;
-        if (g_sh.vs) ShadowEnsureVSConst(dev);
-        if (g_sh.ps) ShadowEnsurePSConst(dev);
-        if (lit) ShadowEnsureLights(dev);
-        if (g_def.capacity() < 600)
-            g_def.reserve(600);
-        if (g_def.size() >= 512)
-            return false;
-        g_def.emplace_back();
-        DeferredDraw& d = g_def.back();
-        d.c = c;
-        d.c.upVerts = nullptr;
-        d.c.upIndices = nullptr;
-        d.vs = g_sh.vs;
-        if (d.vs) d.vs->lpVtbl->AddRef(d.vs);
-        d.ps = g_sh.ps;
-        if (d.ps) d.ps->lpVtbl->AddRef(d.ps);
-        d.decl = g_sh.decl;
-        if (d.decl) d.decl->lpVtbl->AddRef(d.decl);
-        d.fvf = g_sh.fvf;
-        for (int s = 0; s < kStages; ++s)
-        {
-            d.tex[s] = g_sh.tex[s];
-            if (d.tex[s]) d.tex[s]->lpVtbl->AddRef(d.tex[s]);
-            d.texXf[s] = g_sh.texXf[s];
-        }
-        d.world = g_sh.world;
-        d.view = g_sh.view;
-        d.proj = g_sh.proj;
-        std::memcpy(d.rs, g_sh.rs, sizeof(d.rs));
-        std::memcpy(d.tss, g_sh.tss, sizeof(d.tss));
-        std::memcpy(d.samp, g_sh.samp, sizeof(d.samp));
-        d.haveVs = g_sh.vs != nullptr;
-        if (d.haveVs) std::memcpy(d.vsConsts, g_sh.vsConsts, sizeof(d.vsConsts));
-        d.havePs = g_sh.ps != nullptr;
-        d.psConstN = g_sh.psConstN;
-        if (d.havePs) std::memcpy(d.psConsts, g_sh.psConsts, sizeof(d.psConsts));
-        d.haveLights = lit;
-        if (lit)
-        {
-            std::memcpy(d.lights, g_sh.lights, sizeof(d.lights));
-            std::memcpy(d.lightOn, g_sh.lightOn, sizeof(d.lightOn));
-        }
-        d.vp = g_sh.vp;
-        if (!CopyDrawGeometry(dev, c, d))
-        {
-            ReleaseDeferred(d);
-            g_def.pop_back();
             return false;
         }
+        g_layerW = desc.Width;
+        g_layerH = desc.Height;
+        g_layerFmt = desc.Format;
+        g_layerMs = desc.MultiSampleType;
+        g_layerQ = desc.MultiSampleQuality;
+        g_layerCleared = false;
+        Log("spellabove: spell layer %ux%u format %u multisample %d", g_layerW, g_layerH,
+            static_cast<unsigned>(g_layerFmt), static_cast<int>(g_layerMs));
         return true;
     }
 
@@ -1181,9 +1057,9 @@ namespace
             }
             return false;
         }
-        if (!EnsureStateBlock(dev))
+        if (!EnsureStateBlock(dev) || !EnsureLayer(dev))
         {
-            ++g_layerFail;
+            ++g_captureFail;
             return false;
         }
 
@@ -1211,9 +1087,71 @@ namespace
         if (ti >= 0 && ti < 1024)
             ++g_texCount[ti];
 
-        // --- keep the draw for the replay at the end of the frame ---------------------------------------
-        if (!DeferDraw(dev, c))
-            return false;   // not kept (no state block, or its vertices are too large to copy): the client's draw stays
+        // --- draw it into the spell layer, right now, against the world's own depth ------------------------
+        // The device already holds this draw's state, streams and indices (the live vertex buffer: nothing
+        // is locked or copied): only the render target and two depth states are switched (straight through
+        // the device where the hooks must not see it), the client's own draw call is made once, and
+        // everything is put back. The depth buffer is the world's own, read-only (ZWRITE off): the hardware
+        // depth test hides the effect behind what already stands in front, exactly as for the client's draw.
+        IDirect3DSurface9* curRT = nullptr;
+        if (FAILED(d->GetRenderTarget(dev, 0, &curRT)) || !curRT)
+        {
+            ++g_captureFail;
+            return false;
+        }
+        const HRESULT hrSet = SpellAboveRawSetRT(dev, 0, g_layerSurf);
+        if (FAILED(hrSet))
+        {
+            ++g_captureFail;
+            curRT->lpVtbl->Release(curRT);
+            return false;
+        }
+        if (!g_layerCleared)
+        {
+            g_layerCleared = true;
+            DWORD oldCw = 0, oldScis = 0;
+            d->GetRenderState(dev, D3DRS_COLORWRITEENABLE, &oldCw);
+            d->GetRenderState(dev, D3DRS_SCISSORTESTENABLE, &oldScis);
+            if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
+            if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+            d->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0x00000000u, 1.0f, 0);
+            if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, oldScis);
+            if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
+        }
+        DWORD oldZw = 0, oldSt = 0;
+        d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
+        d->GetRenderState(dev, D3DRS_STENCILENABLE, &oldSt);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);   // the world's depth is only read, never changed
+        if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+        HRESULT hrDraw;
+        if (c.up)
+        {
+            if (c.upIdx)
+                hrDraw = SpellAboveRawDrawIdxUP(dev, c.prim, c.upMinVertex, c.numVertices, c.primCount, c.upIndices,
+                                                c.upIdxFmt, c.upVerts, c.upStride);
+            else
+                hrDraw = SpellAboveRawDrawUP(dev, c.prim, c.primCount, c.upVerts, c.upStride);
+        }
+        else if (c.indexed)
+            hrDraw = SpellAboveRawDrawIdxPrim(dev, c.prim, c.baseVertex, c.minIndex, c.numVertices, c.startIndex,
+                                              c.primCount);
+        else
+            hrDraw = SpellAboveRawDrawPrim(dev, c.prim, c.startVertex, c.primCount);
+        if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
+        const HRESULT hrBack = SpellAboveRawSetRT(dev, 0, curRT);
+        curRT->lpVtbl->Release(curRT);
+        if (FAILED(hrDraw) || FAILED(hrBack))
+        {
+            ++g_captureFail;
+            if (!g_loggedLayerErr)
+            {
+                g_loggedLayerErr = true;
+                Log("spellabove: layer draw failed (draw hr=0x%08X, restore hr=0x%08X)", hrDraw, hrBack);
+            }
+        }
+
+        g_layerUsed = true;
         ++g_matched;
         if (model) ++g_modelN; else ++g_ffN;
         if (vs) ++g_vsN;
@@ -1221,7 +1159,7 @@ namespace
         if (model) ++g_modelCount; else ++g_ffCount;
         if (g_cfg.spellabove.log)
             g_capMs += (Now() - t0) * 1000.0;
-        // [spellabove] single: the client's own draw is not forwarded (the replay draws it once).
+        // [spellabove] single: the client's own draw is not forwarded (the layer draws it once).
         if (g_cfg.spellabove.single)
         {
             ++g_swallowed;
@@ -1408,16 +1346,6 @@ void SpellAboveFrameBegin()
     if (!g_replaySeen)
         g_nightDarkenedLast = false;
     g_replaySeen = false;
-    if (!g_def.empty())
-    {
-        if (!g_loggedLostDeferred)
-        {
-            g_loggedLostDeferred = true;
-            Log("spellabove: %u kept spell draws were not replayed before the next frame: dropped (no world end that frame)",
-                static_cast<unsigned>(g_def.size()));
-        }
-        DropDeferred();
-    }
     g_layerUsed = false;
     g_layerCleared = false;
     g_ffCount = 0;
@@ -1430,8 +1358,19 @@ void SpellAboveFrameBegin()
 
 void SpellAboveReset()
 {
-    DropDeferred();
     g_layerUsed = false;
+    g_layerCleared = false;
+    SafeRelease(g_layerSurf);
+    SafeRelease(g_resolveSurf);
+    SafeRelease(g_resolveTex);
+    SafeRelease(g_compVs);
+    SafeRelease(g_compPs);
+    g_compTried = false;
+    g_compOk = false;
+    g_layerW = g_layerH = 0;
+    g_layerFmt = D3DFMT_UNKNOWN;
+    g_layerMs = D3DMULTISAMPLE_NONE;
+    g_layerQ = 0;
     g_layerCleared = false;
     g_ffCount = 0;
     g_modelCount = 0;
@@ -1443,36 +1382,12 @@ void SpellAboveReset()
     g_replayBroken = false;
     g_invApply = g_invMul = g_invReset = g_invOther = 0;
     ShadowReset();
-    SafeRelease(g_layerSurf);
-    SafeRelease(g_resolveSurf);
-    SafeRelease(g_resolveTex);
-    SafeRelease(g_layerDepthResolve);
-    SafeRelease(g_layerDepth);
-    SafeRelease(g_layerDepthTex);
-    SafeRelease(g_compVs);
-    SafeRelease(g_compPs);
-    SafeRelease(g_diagPs);
-    SafeRelease(g_diagRT);
-    SafeRelease(g_diagSys);
-    g_diagW = g_diagH = 0;
-    g_diagFmt = D3DFMT_UNKNOWN;
-    g_diagN = 0;
-    g_diagLast = 0.0;
     g_loggedComp = false;
-    g_compTried = false;
-    g_compOk = false;
-    g_layerDepthOk = true;
-    g_layerW = g_layerH = 0;
-    g_layerFmt = D3DFMT_UNKNOWN;
-    g_layerMs = D3DMULTISAMPLE_NONE;
-    g_layerQ = 0;
-    g_layerCheckedFrame = ~0ull;
-    g_layerOkFrame = false;
-    g_loggedLayerFail = false;
-    g_loggedResolveFail = false;
+    g_loggedLayerErr = false;
+    g_captureFail = 0;
+    g_composites = 0;
     g_loggedBlendSkip = false;
     SafeRelease(g_sb);
-    g_loggedRedirect = false;
     g_failed = false;
     g_loggedSbFail = false;
     g_lastLog = 0.0;
@@ -1546,48 +1461,38 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     ++g_replayCalls;
     if (nightDarkened) ++g_replayDark;
     g_nightDarkenedLast = nightDarkened;   // next frame's intercept decision
-    if (g_def.empty())
+    if (!g_layerUsed)
         return;
+    // The layer is composed whenever it has anything, at night, by day, in shade or in the one dusk/dawn
+    // frame where Night Darkness did not run: swallowed draws would otherwise vanish.
     if (!g_cfg.master || !g_cfg.spellabove.enabled || g_failed)
-    {
-        DropDeferred();
         return;
-    }
-    if (!EnsureStateBlock(dev))
-    {
-        DropDeferred();
+    if (!EnsureStateBlock(dev) || !g_layerSurf || !g_resolveSurf || !g_resolveTex)
         return;
-    }
     const double t0 = g_cfg.spellabove.log ? Now() : 0.0;
     auto* d = dev->lpVtbl;
 
-    // --- the target and the world's own depth --------------------------------------------------------
+    // --- resolve the layer to its texture (outside the scene, as depth.cpp resolves the world depth) ---
+    const bool inScene = SUCCEEDED(d->EndScene(dev));
+    const HRESULT hrRes = SpellAboveRawStretchRect(dev, g_layerSurf, nullptr, g_resolveSurf, nullptr, D3DTEXF_NONE);
+    if (inScene)
+        d->BeginScene(dev);
+    if (FAILED(hrRes))
+    {
+        ++g_captureFail;
+        if (!g_loggedLayerErr)
+        {
+            g_loggedLayerErr = true;
+            Log("spellabove: resolving the spell layer failed (hr=0x%08X)", hrRes);
+        }
+        return;
+    }
+
+    // --- save the device state -----------------------------------------------------------------------
     IDirect3DSurface9* oldRT = nullptr;
     d->GetRenderTarget(dev, 0, &oldRT);
     D3DSURFACE_DESC rtD = {};
     if (oldRT) oldRT->lpVtbl->GetDesc(oldRT, &rtD);
-    IDirect3DSurface9* oldDS = nullptr;
-    d->GetDepthStencilSurface(dev, &oldDS);
-    IDirect3DSurface9* worldDS = DepthWorldSurface();   // AddRef'd, or null
-    bool depthOn = false;
-    if (worldDS)
-    {
-        D3DSURFACE_DESC dd = {};
-        if (SUCCEEDED(worldDS->lpVtbl->GetDesc(worldDS, &dd)) && dd.Width == rtD.Width && dd.Height == rtD.Height &&
-            dd.MultiSampleType == rtD.MultiSampleType && SUCCEEDED(SpellAboveRawSetDS(dev, worldDS)))
-            depthOn = true;
-    }
-    if (!depthOn && !g_loggedDepthOff)
-    {
-        g_loggedDepthOff = true;
-        Log("spellabove: no matching world depth surface for the replay (target %ux%u ms %d, world surface %p): "
-            "effects are drawn without occlusion", rtD.Width, rtD.Height, static_cast<int>(rtD.MultiSampleType),
-            worldDS);
-    }
-
-    // --- save the device state -----------------------------------------------------------------------
-    IDirect3DSurface9* bb = nullptr;
-    d->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
     g_sb->lpVtbl->Capture(g_sb);
     DWORD savedMirror[kMirroredCount] = {};
     for (int i = 0; i < kMirroredCount; ++i)
@@ -1616,187 +1521,83 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     }
     d->GetVertexShaderConstantF(dev, 0, savedVS, kVsConsts);
 
-    // --- each kept draw's own state, then the draw once ----------------------------------------------
-    struct Applied
+    // --- add the layer over the whole screen ---------------------------------------------------------
+    D3DVIEWPORT9 full = { 0, 0, rtD.Width ? rtD.Width : g_layerW, rtD.Height ? rtD.Height : g_layerH, 0.0f, 1.0f };
+    if (!full.Width || !full.Height)
+        full = oldVp;
+    d->SetViewport(dev, &full);
+    d->SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+    d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
+    d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_ONE);
+    d->SetRenderState(dev, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
+    d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
+    d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_LIGHTING, FALSE);
+    d->SetRenderState(dev, D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
+    d->SetRenderState(dev, D3DRS_DITHERENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_MULTISAMPLEMASK, 0xFFFFFFFF);
+    d->SetRenderState(dev, D3DRS_TEXTUREFACTOR, 0xFFFFFFFF);
+    d->SetRenderState(dev, D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_POINTSPRITEENABLE, FALSE);
+    d->SetRenderState(dev, D3DRS_POINTSCALEENABLE, FALSE);
+    for (int i = 0; i < 4; ++i)
+        d->SetRenderState(dev, static_cast<D3DRENDERSTATETYPE>(D3DRS_WRAP0 + i), 0);
+    d->SetVertexShader(dev, nullptr);
+    d->SetPixelShader(dev, nullptr);
+    for (int s = 0; s < kStages; ++s)
+        d->SetTexture(dev, s, s == 0 ? reinterpret_cast<IDirect3DBaseTexture9*>(g_resolveTex) : nullptr);
+    d->SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    d->SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(dev, 0, D3DTSS_COLORARG2, D3DTA_CURRENT);
+    d->SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    d->SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(dev, 0, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
+    d->SetTextureStageState(dev, 0, D3DTSS_TEXCOORDINDEX, 0);
+    d->SetTextureStageState(dev, 0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    d->SetTextureStageState(dev, 0, D3DTSS_RESULTARG, D3DTA_CURRENT);
+    for (int s = 1; s < kStages; ++s)
     {
-        bool init;
-        DWORD rs[kRsCount];
-        DWORD tss[kStages][kTssCount];
-        DWORD samp[kStages][kSampCount];
-        IDirect3DBaseTexture9* tex[kStages];
-        IDirect3DVertexShader9* vs;
-        IDirect3DPixelShader9* ps;
-        IDirect3DVertexDeclaration9* decl;
-        bool useDecl;
-        DWORD fvf;
-        D3DMATRIX world, view, proj, texXf[kStages];
-        D3DLIGHT9 lights[8];
-        BOOL lightOn[8];
-        bool lightsSet;
-        float vsC[kVsConsts * 4];
-        bool vsUploaded;
-        float psC[kMaxPsConsts * 4];
-        UINT psN;
-        bool psUploaded;
-        D3DVIEWPORT9 vp;
-    };
-    static Applied ap;
-    std::memset(&ap, 0, sizeof(ap));
-    HRESULT hrFirst = S_OK;
-    for (size_t i = 0; i < g_def.size(); ++i)
+        d->SetTextureStageState(dev, s, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        d->SetTextureStageState(dev, s, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+        d->SetTextureStageState(dev, s, D3DTSS_RESULTARG, D3DTA_CURRENT);
+    }
+    d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, FALSE);
+    const bool haveComp = EnsureCompositeShaders(dev);
+    HRESULT hrQuad = E_FAIL;
+    if (haveComp)
     {
-        DeferredDraw& s = g_def[i];
-        for (int k = 0; k < kRsCount; ++k)
-        {
-            DWORD v = s.rs[k];
-            if (kRs[k] == D3DRS_ZWRITEENABLE || kRs[k] == D3DRS_STENCILENABLE)
-                v = FALSE;   // the effects write no depth and use no stencil, here or before
-            else if (kRs[k] == D3DRS_ZENABLE)
-                v = (!depthOn || v == D3DZB_FALSE) ? D3DZB_FALSE : D3DZB_TRUE;
-            if (!ap.init || ap.rs[k] != v)
-            {
-                d->SetRenderState(dev, kRs[k], v);
-                ap.rs[k] = v;
-            }
-        }
-        for (int st = 0; st < kStages; ++st)
-        {
-            IDirect3DBaseTexture9* tx = s.tex[st];
-            if (!ap.init || ap.tex[st] != tx)
-            {
-                d->SetTexture(dev, st, tx);
-                ap.tex[st] = tx;
-            }
-            for (int k = 0; k < kTssCount; ++k)
-                if (!ap.init || ap.tss[st][k] != s.tss[st][k])
-                {
-                    d->SetTextureStageState(dev, st, kTss[k], s.tss[st][k]);
-                    ap.tss[st][k] = s.tss[st][k];
-                }
-            for (int k = 0; k < kSampCount; ++k)
-                if (!ap.init || ap.samp[st][k] != s.samp[st][k])
-                {
-                    d->SetSamplerState(dev, st, kSamp[k], s.samp[st][k]);
-                    ap.samp[st][k] = s.samp[st][k];
-                }
-        }
-        if (!ap.init || ap.vs != s.vs)
-        {
-            d->SetVertexShader(dev, s.vs);
-            ap.vs = s.vs;
-        }
-        if (!ap.init || ap.ps != s.ps)
-        {
-            d->SetPixelShader(dev, s.ps);
-            ap.ps = s.ps;
-        }
-        if (s.haveVs && (!ap.vsUploaded || std::memcmp(ap.vsC, s.vsConsts, sizeof(s.vsConsts)) != 0))
-        {
-            d->SetVertexShaderConstantF(dev, 0, s.vsConsts, kVsConsts);
-            std::memcpy(ap.vsC, s.vsConsts, sizeof(s.vsConsts));
-            ap.vsUploaded = true;
-        }
-        if (s.havePs && s.psConstN &&
-            (!ap.psUploaded || ap.psN != s.psConstN || std::memcmp(ap.psC, s.psConsts, sizeof(s.psConsts)) != 0))
-        {
-            d->SetPixelShaderConstantF(dev, 0, s.psConsts, s.psConstN);
-            std::memcpy(ap.psC, s.psConsts, sizeof(s.psConsts));
-            ap.psN = s.psConstN;
-            ap.psUploaded = true;
-        }
-        if (s.decl)
-        {
-            if (!ap.init || !ap.useDecl || ap.decl != s.decl)
-                d->SetVertexDeclaration(dev, s.decl);
-            ap.decl = s.decl;
-            ap.useDecl = true;
-        }
-        else
-        {
-            if (!ap.init || ap.useDecl || ap.fvf != s.fvf)
-                d->SetFVF(dev, s.fvf);
-            ap.decl = nullptr;
-            ap.useDecl = false;
-            ap.fvf = s.fvf;
-        }
-        if (!ap.init || std::memcmp(&ap.world, &s.world, sizeof(D3DMATRIX)) != 0)
-        {
-            d->SetTransform(dev, D3DTS_WORLD, &s.world);
-            ap.world = s.world;
-        }
-        if (!ap.init || std::memcmp(&ap.view, &s.view, sizeof(D3DMATRIX)) != 0)
-        {
-            d->SetTransform(dev, D3DTS_VIEW, &s.view);
-            ap.view = s.view;
-        }
-        if (!ap.init || std::memcmp(&ap.proj, &s.proj, sizeof(D3DMATRIX)) != 0)
-        {
-            d->SetTransform(dev, D3DTS_PROJECTION, &s.proj);
-            ap.proj = s.proj;
-        }
-        for (int st = 0; st < kStages; ++st)
-            if (!ap.init || std::memcmp(&ap.texXf[st], &s.texXf[st], sizeof(D3DMATRIX)) != 0)
-            {
-                d->SetTransform(dev, static_cast<D3DTRANSFORMSTATETYPE>(D3DTS_TEXTURE0 + st), &s.texXf[st]);
-                ap.texXf[st] = s.texXf[st];
-            }
-        if (s.haveLights)
-        {
-            for (int k = 0; k < 8; ++k)
-            {
-                if (!ap.lightsSet || std::memcmp(&ap.lights[k], &s.lights[k], sizeof(D3DLIGHT9)) != 0)
-                {
-                    d->SetLight(dev, k, &s.lights[k]);
-                    ap.lights[k] = s.lights[k];
-                }
-                if (!ap.lightsSet || ap.lightOn[k] != s.lightOn[k])
-                {
-                    d->LightEnable(dev, k, s.lightOn[k]);
-                    ap.lightOn[k] = s.lightOn[k];
-                }
-            }
-            ap.lightsSet = true;
-        }
-        if (!ap.init || std::memcmp(&ap.vp, &s.vp, sizeof(D3DVIEWPORT9)) != 0)
-        {
-            d->SetViewport(dev, &s.vp);
-            ap.vp = s.vp;
-        }
-        ap.init = true;
-
-        HRESULT hr;
-        if (s.c.up)
-        {
-            if (s.c.upIdx)
-                hr = SpellAboveRawDrawIdxUP(dev, s.c.prim, s.c.upMinVertex, s.c.numVertices, s.c.primCount,
-                                            s.c.upIndices, s.c.upIdxFmt, s.c.upVerts, s.c.upStride);
-            else
-                hr = SpellAboveRawDrawUP(dev, s.c.prim, s.c.primCount, s.c.upVerts, s.c.upStride);
-        }
-        else if (s.c.indexed)
-            hr = SpellAboveRawDrawIdxPrim(dev, s.c.prim, s.c.baseVertex, s.c.minIndex, s.c.numVertices, s.c.startIndex,
-                                          s.c.primCount);
-        else
-            hr = SpellAboveRawDrawPrim(dev, s.c.prim, s.c.startVertex, s.c.primCount);
-        if (i == 0) hrFirst = hr;
-        if (FAILED(hr)) ++g_replayDrawFail;
+        d->SetVertexShader(dev, g_compVs);
+        d->SetPixelShader(dev, g_compPs);
+        const float keep[4] = { g_cfg.night.keepSpells * 0.01f, 0.0f, 0.0f, 0.0f };
+        d->SetPixelShaderConstantF(dev, 0, keep, 1);
+        d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
+        hrQuad = SpellAboveRawDrawUP(dev, D3DPT_TRIANGLESTRIP, 2, kCompQuad, sizeof(kCompQuad[0]));
     }
     ++g_composites;
-    if (!g_loggedReplay)
+    if (!g_loggedComp)
     {
-        g_loggedReplay = true;
-        Log("spellabove: replay: %u draws at %ux%u (ms %d), world depth %s, first draw hr=0x%08X, keepSpells %.0f",
-            static_cast<unsigned>(g_def.size()), rtD.Width, rtD.Height, static_cast<int>(rtD.MultiSampleType),
-            depthOn ? "bound" : "NOT usable", hrFirst, g_cfg.night.keepSpells);
+        g_loggedComp = true;
+        Log("spellabove: first composite: quad hr=0x%08X, shaders vs %p ps %p, layer %ux%u ms %d, keepSpells %.0f (c0 %.2f)",
+            hrQuad, g_compVs, g_compPs, g_layerW, g_layerH, static_cast<int>(g_layerMs), g_cfg.night.keepSpells,
+            g_cfg.night.keepSpells * 0.01f);
     }
 
     // --- restore -------------------------------------------------------------------------------------
-    if (worldDS)
-    {
-        SpellAboveRawSetDS(dev, oldDS ? oldDS : nullptr);
-        SafeRelease(worldDS);
-    }
-    if (oldDS) oldDS->lpVtbl->Release(oldDS);
     for (int i = 0; i < kMirroredCount; ++i)
         d->SetRenderState(dev, kMirrored[i], savedMirror[i]);
     for (int s = 0; s < kStages; ++s)
@@ -1813,14 +1614,12 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     if (psSave)
         d->SetPixelShaderConstantF(dev, 0, savedPS, psSave);
 
-    SafeRelease(bb);
     SafeRelease(oldRT);
     for (int s = 0; s < kStages; ++s)
         SafeRelease(oldTex[s]);
     SafeRelease(oldVS);
     SafeRelease(oldPS);
     SafeRelease(oldDecl);
-    DropDeferred();
     if (g_cfg.spellabove.log)
         g_compositeMs += (Now() - t0) * 1000.0;
 }
