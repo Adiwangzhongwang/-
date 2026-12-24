@@ -757,29 +757,11 @@ namespace
     bool               g_loggedBlendSkip = false;
     unsigned           g_composites = 0, g_captureFail = 0;
 
-    IDirect3DVertexShader9* g_compVs = nullptr;
     IDirect3DPixelShader9*  g_compPs = nullptr;
     bool                    g_compTried = false;
     bool                    g_compOk = false;
 
-    struct CompVert { float x, y, z, u, v; };
-    const CompVert kCompQuad[4] = {
-        { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
-        {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },
-        { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
-        {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
-    };
-
-    const char kCompVsHlsl[] = R"HLSL(
-struct VSOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
-VSOut main(float4 pos : POSITION, float2 uv : TEXCOORD0)
-{
-    VSOut o;
-    o.pos = pos;
-    o.uv = uv;
-    return o;
-}
-)HLSL";
+    struct QuadVertex { float x, y, z, rhw, u, v; };
 
     const char kCompPsHlsl[] = R"HLSL(
 sampler2D s0 : register(s0);
@@ -816,21 +798,61 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             return g_compOk;
         g_compTried = true;
         auto* d = dev->lpVtbl;
-        if (OgBlob* code = CompileShader(kCompVsHlsl, "spellabove_comp_vs", "vs_3_0"))
-        {
-            if (FAILED(d->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_compVs)))
-                g_compVs = nullptr;
-            code->lpVtbl->Release(code);
-        }
         if (OgBlob* code = CompileShader(kCompPsHlsl, "spellabove_comp_ps", "ps_3_0"))
         {
             if (FAILED(d->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_compPs)))
                 g_compPs = nullptr;
             code->lpVtbl->Release(code);
         }
-        g_compOk = g_compVs != nullptr && g_compPs != nullptr;
-        Log("spellabove: composite shaders %s (vs %p ps %p)", g_compOk ? "compiled" : "FAILED", g_compVs, g_compPs);
+        g_compOk = g_compPs != nullptr;
+        Log("spellabove: composite shader %s (ps %p)", g_compOk ? "compiled" : "FAILED", g_compPs);
         return g_compOk;
+    }
+
+    // One-time diagnostic (the first composite only): how many pixels of the resolved layer are not black.
+    unsigned g_diagLayerPx = 0;
+    bool g_diagLayerDone = false;
+    void DiagLayerOnce(IDirect3DDevice9* dev)
+    {
+        if (g_diagLayerDone || !g_resolveSurf)
+            return;
+        g_diagLayerDone = true;
+        D3DSURFACE_DESC d = {};
+        if (FAILED(g_resolveSurf->lpVtbl->GetDesc(g_resolveSurf, &d)) || !d.Width || !d.Height)
+            return;
+        auto* dv = dev->lpVtbl;
+        IDirect3DSurface9* rt = nullptr;
+        IDirect3DSurface9* sys = nullptr;
+        if (FAILED(dv->CreateRenderTarget(dev, d.Width, d.Height, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) || !rt)
+            return;
+        if (FAILED(dv->CreateOffscreenPlainSurface(dev, d.Width, d.Height, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, nullptr)) || !sys)
+        {
+            rt->lpVtbl->Release(rt);
+            return;
+        }
+        if (SUCCEEDED(dv->StretchRect(dev, g_resolveSurf, nullptr, rt, nullptr, D3DTEXF_NONE)) &&
+            SUCCEEDED(dv->GetRenderTargetData(dev, rt, sys)))
+        {
+            D3DLOCKED_RECT lr = {};
+            if (SUCCEEDED(sys->lpVtbl->LockRect(sys, &lr, nullptr, D3DLOCK_READONLY)))
+            {
+                unsigned nz = 0;
+                for (unsigned y = 0; y < d.Height; ++y)
+                {
+                    const DWORD* row = reinterpret_cast<const DWORD*>(static_cast<const char*>(lr.pBits) + y * lr.Pitch);
+                    for (unsigned x = 0; x < d.Width; ++x)
+                    {
+                        const DWORD px = row[x];
+                        if (((px >> 16) & 0xFF) | ((px >> 8) & 0xFF) | (px & 0xFF))
+                            ++nz;
+                    }
+                }
+                g_diagLayerPx = nz;
+                sys->lpVtbl->UnlockRect(sys);
+            }
+        }
+        sys->lpVtbl->Release(sys);
+        rt->lpVtbl->Release(rt);
     }
 
     bool EnsureLayer(IDirect3DDevice9* dev)
@@ -1363,7 +1385,6 @@ void SpellAboveReset()
     SafeRelease(g_layerSurf);
     SafeRelease(g_resolveSurf);
     SafeRelease(g_resolveTex);
-    SafeRelease(g_compVs);
     SafeRelease(g_compPs);
     g_compTried = false;
     g_compOk = false;
@@ -1487,6 +1508,7 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         }
         return;
     }
+    DiagLayerOnce(dev);
 
     // --- save the device state -----------------------------------------------------------------------
     IDirect3DSurface9* oldRT = nullptr;
@@ -1581,20 +1603,28 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     HRESULT hrQuad = E_FAIL;
     if (haveComp)
     {
-        d->SetVertexShader(dev, g_compVs);
+        d->SetVertexShader(dev, nullptr);
         d->SetPixelShader(dev, g_compPs);
         const float keep[4] = { g_cfg.night.keepSpells * 0.01f, 0.0f, 0.0f, 0.0f };
         d->SetPixelShaderConstantF(dev, 0, keep, 1);
-        d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
-        hrQuad = SpellAboveRawDrawUP(dev, D3DPT_TRIANGLESTRIP, 2, kCompQuad, sizeof(kCompQuad[0]));
+        // Pre-transformed vertices with D3D9's half-pixel offset, the quad grade.cpp draws (proven under DXVK).
+        const float fw = static_cast<float>(full.Width) - 0.5f, fh = static_cast<float>(full.Height) - 0.5f;
+        const QuadVertex q[4] = {
+            { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
+            {  fw,   -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
+            { -0.5f,  fh,   0.0f, 1.0f, 0.0f, 1.0f },
+            {  fw,    fh,   0.0f, 1.0f, 1.0f, 1.0f },
+        };
+        d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+        hrQuad = SpellAboveRawDrawUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(QuadVertex));
     }
     ++g_composites;
     if (!g_loggedComp)
     {
         g_loggedComp = true;
-        Log("spellabove: first composite: quad hr=0x%08X, shaders vs %p ps %p, layer %ux%u ms %d, keepSpells %.0f (c0 %.2f)",
-            hrQuad, g_compVs, g_compPs, g_layerW, g_layerH, static_cast<int>(g_layerMs), g_cfg.night.keepSpells,
-            g_cfg.night.keepSpells * 0.01f);
+        Log("spellabove: first composite: quad hr=0x%08X, ps %p, layer %ux%u ms %d, layer nonzero px %u, keepSpells %.0f (c0 %.2f)",
+            hrQuad, g_compPs, g_layerW, g_layerH, static_cast<int>(g_layerMs), g_diagLayerPx,
+            g_cfg.night.keepSpells, g_cfg.night.keepSpells * 0.01f);
     }
 
     // --- restore -------------------------------------------------------------------------------------
