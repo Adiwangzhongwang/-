@@ -868,7 +868,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     bool DgnDue()
     {
         const double now = Now();
-        return g_dgnN < 4 && (g_dgnN == 0 || (g_dgnLast > 0.0 && now - g_dgnLast >= 3.0));
+        return g_dgnN < 12 && (g_dgnN == 0 || (g_dgnLast > 0.0 && now - g_dgnLast >= 5.0));
     }
     bool DgnTargets(IDirect3DDevice9* dev, UINT w, UINT h)
     {
