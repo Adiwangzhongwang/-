@@ -810,9 +810,6 @@ namespace
         float psConsts[kMaxPsConsts * 4] = {};
         UINT psConstN = 0;
         bool haveVs = false, havePs = false, haveLights = false;
-        IDirect3DVertexBuffer9* vb = nullptr;
-        UINT vbOff = 0, vbStride = 0;
-        IDirect3DIndexBuffer9* ib = nullptr;
         D3DVIEWPORT9 vp = {};
         std::vector<unsigned char> upVerts, upIdx;
     };
@@ -830,15 +827,11 @@ namespace
         if (d.decl) d.decl->lpVtbl->Release(d.decl);
         for (int s = 0; s < kStages; ++s)
             if (d.tex[s]) d.tex[s]->lpVtbl->Release(d.tex[s]);
-        if (d.vb) d.vb->lpVtbl->Release(d.vb);
-        if (d.ib) d.ib->lpVtbl->Release(d.ib);
         d.vs = nullptr;
         d.ps = nullptr;
         d.decl = nullptr;
         for (int s = 0; s < kStages; ++s)
             d.tex[s] = nullptr;
-        d.vb = nullptr;
-        d.ib = nullptr;
     }
 
     void DropDeferred()
@@ -846,6 +839,116 @@ namespace
         for (size_t i = 0; i < g_def.size(); ++i)
             ReleaseDeferred(g_def[i]);
         g_def.clear();
+    }
+
+    // The draw's vertices and indices copied into our own memory, turned into a user-pointer draw
+    // (DrawPrimitiveUP / DrawIndexedPrimitiveUP): the client's dynamic vertex and index buffers are
+    // rewritten later in the same frame, so by the time the replay runs they can hold other geometry
+    // (measured 2026-12-25: spells, ground fields and the login screen's torch glows flashed garbage).
+    bool CopyDrawGeometry(IDirect3DDevice9* dev, const DrawCall& c, DeferredDraw& d)
+    {
+        (void)dev;
+        if (c.up)
+        {
+            const UINT stride = c.upStride;
+            const UINT nv = c.upIdx ? c.numVertices : VertsOf(c.prim, c.primCount);
+            if (!c.upVerts || !stride || !nv || static_cast<unsigned long long>(nv) * stride > (4ull << 20))
+                return false;
+            const unsigned char* p = static_cast<const unsigned char*>(c.upVerts);
+            d.upVerts.assign(p, p + static_cast<size_t>(nv) * stride);
+            d.c.upVerts = d.upVerts.data();
+            if (c.upIdx)
+            {
+                const UINT ni = VertsOf(c.prim, c.primCount);
+                const UINT isz = c.upIdxFmt == D3DFMT_INDEX32 ? 4u : 2u;
+                if (!ni || !c.upIndices || (c.upIdxFmt != D3DFMT_INDEX16 && c.upIdxFmt != D3DFMT_INDEX32) ||
+                    static_cast<unsigned long long>(ni) * isz > (4ull << 20))
+                    return false;
+                const unsigned char* q = static_cast<const unsigned char*>(c.upIndices);
+                d.upIdx.assign(q, q + static_cast<size_t>(ni) * isz);
+                d.c.upIndices = d.upIdx.data();
+            }
+            return true;
+        }
+        IDirect3DVertexBuffer9* vb = g_sh.vb;
+        const UINT stride = g_sh.vbStride;
+        if (!vb || !stride)
+            return false;
+        long long first = 0;
+        UINT nv = 0;
+        if (c.indexed)
+        {
+            first = static_cast<long long>(c.baseVertex) + static_cast<long long>(c.minIndex);
+            nv = c.numVertices;
+        }
+        else
+        {
+            first = c.startVertex;
+            nv = VertsOf(c.prim, c.primCount);
+            if (!nv) nv = c.vertexCount;
+        }
+        if (first < 0 || !nv || static_cast<unsigned long long>(nv) * stride > (4ull << 20))
+            return false;
+        const unsigned long long off = static_cast<unsigned long long>(g_sh.vbOff) +
+                                       static_cast<unsigned long long>(first) * stride;
+        if (off > 0xFFFFFFFFull)
+            return false;
+        const UINT bytes = nv * stride;
+        void* p = nullptr;
+        if (FAILED(vb->lpVtbl->Lock(vb, static_cast<UINT>(off), bytes, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
+            return false;
+        const unsigned char* src = static_cast<const unsigned char*>(p);
+        d.upVerts.assign(src, src + bytes);
+        vb->lpVtbl->Unlock(vb);
+        d.c.up = true;
+        d.c.upStride = stride;
+        d.c.upVerts = d.upVerts.data();
+        d.c.upIdx = false;
+        d.c.indexed = false;
+        d.c.baseVertex = 0;
+        if (c.indexed)
+        {
+            IDirect3DIndexBuffer9* ib = g_sh.ib;
+            D3DINDEXBUFFER_DESC idesc = {};
+            if (!ib || FAILED(ib->lpVtbl->GetDesc(ib, &idesc)))
+                return false;
+            if (idesc.Format != D3DFMT_INDEX16 && idesc.Format != D3DFMT_INDEX32)
+                return false;
+            const UINT isz = idesc.Format == D3DFMT_INDEX32 ? 4u : 2u;
+            const UINT ni = VertsOf(c.prim, c.primCount);
+            if (!ni || static_cast<unsigned long long>(ni) * isz > (4ull << 20) ||
+                static_cast<unsigned long long>(c.startIndex) * isz > 0xFFFFFFFFull)
+                return false;
+            const UINT ibytes = ni * isz;
+            p = nullptr;
+            if (FAILED(ib->lpVtbl->Lock(ib, c.startIndex * isz, ibytes, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
+                return false;
+            d.upIdx.resize(ibytes);
+            const unsigned char* q = static_cast<const unsigned char*>(p);
+            for (UINT k = 0; k < ni; ++k)
+            {
+                if (isz == 4)
+                {
+                    DWORD v = 0;
+                    std::memcpy(&v, q + static_cast<size_t>(k) * 4, 4);
+                    v -= c.minIndex;
+                    std::memcpy(d.upIdx.data() + static_cast<size_t>(k) * 4, &v, 4);
+                }
+                else
+                {
+                    WORD v = 0;
+                    std::memcpy(&v, q + static_cast<size_t>(k) * 2, 2);
+                    v = static_cast<WORD>(v - c.minIndex);
+                    std::memcpy(d.upIdx.data() + static_cast<size_t>(k) * 2, &v, 2);
+                }
+            }
+            ib->lpVtbl->Unlock(ib);
+            d.c.upIdx = true;
+            d.c.upIdxFmt = idesc.Format;
+            d.c.upMinVertex = 0;
+            d.c.upIndices = d.upIdx.data();
+        }
+        return true;
     }
 
     bool DeferDraw(IDirect3DDevice9* dev, const DrawCall& c)
@@ -896,43 +999,8 @@ namespace
             std::memcpy(d.lights, g_sh.lights, sizeof(d.lights));
             std::memcpy(d.lightOn, g_sh.lightOn, sizeof(d.lightOn));
         }
-        d.vb = g_sh.vb;
-        if (d.vb) d.vb->lpVtbl->AddRef(d.vb);
-        d.vbOff = g_sh.vbOff;
-        d.vbStride = g_sh.vbStride;
-        d.ib = g_sh.ib;
-        if (d.ib) d.ib->lpVtbl->AddRef(d.ib);
         d.vp = g_sh.vp;
-
-        bool ok = true;
-        if (c.up)
-        {
-            const UINT stride = c.upStride;
-            const UINT nv = c.upIdx ? c.numVertices : VertsOf(c.prim, c.primCount);
-            if (!c.upVerts || !stride || !nv || static_cast<unsigned long long>(nv) * stride > (4ull << 20))
-                ok = false;
-            else
-            {
-                const unsigned char* p = static_cast<const unsigned char*>(c.upVerts);
-                d.upVerts.assign(p, p + static_cast<size_t>(nv) * stride);
-                d.c.upVerts = d.upVerts.data();
-            }
-            if (ok && c.upIdx)
-            {
-                const UINT ni = VertsOf(c.prim, c.primCount);
-                const UINT isz = c.upIdxFmt == D3DFMT_INDEX32 ? 4u : 2u;
-                if (!ni || !c.upIndices || (c.upIdxFmt != D3DFMT_INDEX16 && c.upIdxFmt != D3DFMT_INDEX32) ||
-                    static_cast<unsigned long long>(ni) * isz > (4ull << 20))
-                    ok = false;
-                else
-                {
-                    const unsigned char* q = static_cast<const unsigned char*>(c.upIndices);
-                    d.upIdx.assign(q, q + static_cast<size_t>(ni) * isz);
-                    d.c.upIndices = d.upIdx.data();
-                }
-            }
-        }
-        if (!ok)
+        if (!CopyDrawGeometry(dev, c, d))
         {
             ReleaseDeferred(d);
             g_def.pop_back();
@@ -1570,9 +1638,6 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         float psC[kMaxPsConsts * 4];
         UINT psN;
         bool psUploaded;
-        IDirect3DVertexBuffer9* vb;
-        UINT vbOff, vbStride;
-        IDirect3DIndexBuffer9* ib;
         D3DVIEWPORT9 vp;
     };
     static Applied ap;
@@ -1691,18 +1756,6 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
                 }
             }
             ap.lightsSet = true;
-        }
-        if (!ap.init || ap.vb != s.vb || ap.vbOff != s.vbOff || ap.vbStride != s.vbStride)
-        {
-            d->SetStreamSource(dev, 0, s.vb, s.vbOff, s.vbStride);
-            ap.vb = s.vb;
-            ap.vbOff = s.vbOff;
-            ap.vbStride = s.vbStride;
-        }
-        if (!ap.init || ap.ib != s.ib)
-        {
-            d->SetIndices(dev, s.ib);
-            ap.ib = s.ib;
         }
         if (!ap.init || std::memcmp(&ap.vp, &s.vp, sizeof(D3DVIEWPORT9)) != 0)
         {
