@@ -893,6 +893,123 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         return true;
     }
 
+    // Diagnostic (v37): why the hardware depth test rejects every layered fragment (layer4f: depth test
+    // off -> layer full, composite adds it; depth test on -> layer empty). On the first diagnostic frame
+    // the first few matched draws are drawn again with colour and depth writes off under several depth
+    // settings, each counted by an occlusion query (nothing on screen changes):
+    //   layer target, the depth surface the client has bound: the client's own ZFUNC, ALWAYS, LESS,
+    //   GREATER, GREATEREQUAL, LESSEQUAL;
+    //   layer target, DepthWorldSurface() bound explicitly, the client's ZFUNC and ALWAYS;
+    //   the client's own target, the client's bound depth: the client's ZFUNC and ALWAYS.
+    // ALWAYS counts the fragments that pass the alpha test; LESS / GREATER / GREATEREQUAL say where the
+    // depth buffer's content lies relative to the effects' z (all pass LESS = the depth reads 1.0, all
+    // pass GREATER = it reads 0, both fail = the effects' z really is behind the world depth).
+    bool  g_probeDone = false;
+    unsigned g_probeDraws = 0;
+
+    void ProbeRawDraw(IDirect3DDevice9* dev, const DrawCall& c)
+    {
+        if (c.up)
+        {
+            if (c.upIdx)
+                SpellAboveRawDrawIdxUP(dev, c.prim, c.upMinVertex, c.numVertices, c.primCount, c.upIndices,
+                                       c.upIdxFmt, c.upVerts, c.upStride);
+            else
+                SpellAboveRawDrawUP(dev, c.prim, c.primCount, c.upVerts, c.upStride);
+        }
+        else if (c.indexed)
+            SpellAboveRawDrawIdxPrim(dev, c.prim, c.baseVertex, c.minIndex, c.numVertices, c.startIndex, c.primCount);
+        else
+            SpellAboveRawDrawPrim(dev, c.prim, c.startVertex, c.primCount);
+    }
+
+    unsigned ProbeQuery(IDirect3DDevice9* dev, IDirect3DQuery9* q, const DrawCall& c)
+    {
+        q->lpVtbl->Issue(q, D3DISSUE_BEGIN);
+        ProbeRawDraw(dev, c);
+        q->lpVtbl->Issue(q, D3DISSUE_END);
+        DWORD samples = 0;
+        for (int i = 0; i < 40000; ++i)
+        {
+            const HRESULT hr = q->lpVtbl->GetData(q, &samples, sizeof(samples), D3DGETDATA_FLUSH);
+            if (hr == S_OK)
+                return samples;
+            if (FAILED(hr))
+                return 0xFFFFFFFFu;
+            Sleep(0);
+        }
+        return 0xFFFFFFFEu;
+    }
+
+    void ProbeDepth(IDirect3DDevice9* dev, const DrawCall& c, IDirect3DSurface9* curRT, DWORD clientZ, int ti)
+    {
+        if (g_probeDone || !curRT)
+            return;
+        auto* d = dev->lpVtbl;
+        IDirect3DQuery9* q = nullptr;
+        if (FAILED(d->CreateQuery(dev, D3DQUERYTYPE_OCCLUSION, &q)) || !q)
+        {
+            g_probeDone = true;
+            Log("spellabove: depth probe: CreateQuery failed");
+            return;
+        }
+        DWORD oldCw = 0, oldZw = 0, oldFunc = 0;
+        d->GetRenderState(dev, D3DRS_COLORWRITEENABLE, &oldCw);
+        d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
+        d->GetRenderState(dev, D3DRS_ZFUNC, &oldFunc);
+        IDirect3DSurface9* boundDS = nullptr;
+        d->GetDepthStencilSurface(dev, &boundDS);
+        IDirect3DSurface9* worldDS = DepthWorldSurface();
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_ZENABLE, TRUE);
+        // 1. layer target, the client's bound depth
+        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+        const unsigned lClient = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_ALWAYS);
+        const unsigned lAlways = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_LESS);
+        const unsigned lLess = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_GREATER);
+        const unsigned lGreater = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_GREATEREQUAL);
+        const unsigned lGe = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        const unsigned lLe = ProbeQuery(dev, q, c);
+        // 2. layer target, the world's depth bound explicitly
+        unsigned lWorld = 0, lWorldAlways = 0;
+        if (worldDS && worldDS != boundDS)
+        {
+            SpellAboveRawSetDS(dev, worldDS);
+            d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+            lWorld = ProbeQuery(dev, q, c);
+            d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_ALWAYS);
+            lWorldAlways = ProbeQuery(dev, q, c);
+            SpellAboveRawSetDS(dev, boundDS);
+        }
+        // 3. the client's own target, the client's bound depth
+        SpellAboveRawSetRT(dev, 0, curRT);
+        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+        const unsigned bClient = ProbeQuery(dev, q, c);
+        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_ALWAYS);
+        const unsigned bAlways = ProbeQuery(dev, q, c);
+        SpellAboveRawSetRT(dev, 0, g_layerSurf);
+        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
+        d->SetRenderState(dev, D3DRS_ZENABLE, clientZ);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
+        Log("spellabove: depth probe %s: client ztest %lu func %lu; DS %p world %p same %d; layer: client %u always %u "
+            "less %u greater %u gequal %u lessequal %u worldDS %u (always %u); own target: client %u always %u",
+            ti >= 0 ? SpellTexName(ti) : "?", clientZ, oldFunc, boundDS, worldDS,
+            boundDS && worldDS && boundDS == worldDS ? 1 : 0, lClient, lAlways, lLess, lGreater, lGe, lLe,
+            lWorld, lWorldAlways, bClient, bAlways);
+        if (boundDS) boundDS->lpVtbl->Release(boundDS);
+        if (worldDS) worldDS->lpVtbl->Release(worldDS);
+        q->lpVtbl->Release(q);
+        if (++g_probeDraws >= 6)
+            g_probeDone = true;
+    }
+
     bool EnsureLayer(IDirect3DDevice9* dev)
     {
         IDirect3DSurface9* rt = nullptr;
@@ -1221,6 +1338,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetRenderState(dev, D3DRS_ZENABLE, oldZ);
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
         d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
+        if (g_dgnNoDepth)
+            ProbeDepth(dev, c, curRT, oldZ, ti);
         const HRESULT hrBack = SpellAboveRawSetRT(dev, 0, curRT);
         curRT->lpVtbl->Release(curRT);
         if (FAILED(hrDraw) || FAILED(hrBack))
