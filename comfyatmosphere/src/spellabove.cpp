@@ -1916,7 +1916,7 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         return;
     }
     // v33: on a few frames, measure the resolved layer's colour before the composite adds it.
-    const bool diagNow = false;   // no CPU read-back: the composite is GPU only
+    const bool diagNow = DiagDue();   // DEBUG: measure layer colour and depths on a few frames
     if (diagNow)
     {
         unsigned nz = 0;
@@ -2050,8 +2050,9 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     {
         g_loggedComp = true;
         Log("spellabove: first composite: quad hr=0x%08X, shaders vs %p ps %p, layer %ux%u, layer depth %s, world "
-            "depth %s", hrQuad, g_compVs, g_compPs, g_layerW, g_layerH,
-            g_layerDepthTex ? "yes" : "no", DepthWorldTexture() ? "yes" : "no");
+            "depth %s, keepSpells %.0f (c0 %.2f)", hrQuad, g_compVs, g_compPs, g_layerW, g_layerH,
+            g_layerDepthTex ? "yes" : "no", DepthWorldTexture() ? "yes" : "no", g_cfg.night.keepSpells,
+            g_cfg.night.keepSpells * 0.01f);
     }
     // v33: measure the layer depth and the world depth on a few frames (after the composite, before the
     // restore puts the device state back).

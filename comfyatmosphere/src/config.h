@@ -104,8 +104,8 @@ struct SpellAboveSettings
     bool enabled   = true;
     bool ff        = true;    // fixed-function particles, ground fields, ribbons
     bool models    = true;    // shader-drawn spell models
-    bool single    = true;    // the layer draws a matched spell once, not also under the night layer
-    bool log       = false;   // periodic diagnostics off: no CPU read-back, no per-3-second log
+    bool single    = false;   // DEBUG: keep the original draw visible while diagnosing the layer
+    bool log       = true;    // DEBUG: periodic layer diagnostics on
     int  maxDraws  = 256;
     int  maxModels = 256;
     int  probe     = 0;
