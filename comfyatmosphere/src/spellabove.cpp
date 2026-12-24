@@ -736,13 +736,14 @@ namespace
     // --- the spell layer (v36) ------------------------------------------------------------------------
     // A matched additive spell draw is rasterised once, right now, into an off-screen layer the size,
     // format and sample count of the world target, with the client's own state, streams and indices (so
-    // its vertices are the live ones, nothing is locked, copied or replayed) and the world's own depth
-    // buffer bound for the depth test: the hardware hides the fragments behind whatever already stands in
-    // front, exactly as the client's draw was tested. The layer is cleared to black on the frame's first
-    // spell draw. In FireRays, after the night's darkness, the shadow, the fog, the lamps, the rays and the
-    // saturation, the layer is resolved to a texture and added over the whole screen with ONE/ONE
-    // blending: the effects keep their daytime brightness, with no depth texture, no comparison and no
-    // read-back.
+    // its vertices are the live ones, nothing is locked, copied or replayed), and the world's depth
+    // buffer left bound but read-only (ZWRITE off). The layer is drawn with the depth test off (layer7):
+    // the test against the client's depth rejected every fragment on ordinary frames, so the layer is
+    // never empty now; the world does not hide effects behind it yet (ProbeDepthOn measures the test on
+    // ordinary frames). The layer is cleared to black on the frame's first spell draw. In FireRays, after
+    // the night's darkness, the shadow, the fog, the lamps, the rays and the saturation, the layer is
+    // resolved to a texture and added over the whole screen with ONE/ONE blending: the effects keep their
+    // daytime brightness, with no depth texture, no comparison and no read-back.
     IDirect3DSurface9* g_layerSurf = nullptr;    // the layer target: as the world target (size, format, ms)
     IDirect3DTexture9* g_resolveTex = nullptr;   // the resolved layer, sampled by the composite quad
     IDirect3DSurface9* g_resolveSurf = nullptr;
@@ -865,8 +866,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     UINT g_dgnW = 0, g_dgnH = 0;
     unsigned g_dgnN = 0;
     double g_dgnLast = 0.0;
-    bool g_dgnNoDepth = false;        // diagnostic frame: capture draws skip the depth test
-    bool g_dgnCaptureLogged = false;  // the capture diagnostic was written for this diagnostic frame
+    bool g_dgnCaptureLogged = false;  // the capture diagnostic was written once
     bool DgnDue()
     {
         const double now = Now();
@@ -893,18 +893,27 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         return true;
     }
 
-    // Diagnostic (v38): layer5's occlusion probe showed the depth test works on the layer target when
-    // colour writes are off (glowball: 44377 of 53420 fragments pass LESSEQUAL, 9043 behind the world),
-    // yet the normal capture (colour writes on, client's ZFUNC) leaves the layer empty. This probe draws
-    // the same geometry again on the first two matched draws of the first diagnostic frame and counts
-    // the layer's non-black pixels after resolving it (and occlusion samples where noted):
-    //   samePass  the pass the normal draw ran in, client's colour mask, client's ZFUNC, no query
-    //   newPass   target bound again (a fresh pass), same state
-    //   always    fresh pass, client's mask, ZFUNC ALWAYS (the fragments that pass the alpha test)
-    //   mask0     fresh pass, colour writes off, client's ZFUNC: occlusion samples, layer pixels
-    //   maskOn    fresh pass, client's mask, client's ZFUNC: occlusion samples, layer pixels
-    bool  g_probeDone = false;
-    unsigned g_probeDraws = 0;
+    // Diagnostic (layer7): the capture now draws the layer with the depth test off. The test against the
+    // client's depth rejected every fragment on ordinary frames; layer6's probe only ever ran on the first
+    // frame of the session (g_dgnN == 0), when the depth buffer was still mostly empty, so it measured a
+    // depth buffer that later frames do not have. Once every 10 s, on an ordinary frame, the first matched
+    // draw is drawn a second time with the client's ZFUNC and colour mask into a cleared layer, counted,
+    // then the layer is cleared and redrawn with the depth test off, so the frame is unchanged:
+    //   on   what a depth-tested layer would keep
+    //   off  what the layer shows now
+    unsigned g_probeN = 0;
+    double g_probeLast = 0.0;
+    bool ProbeDue()
+    {
+        if (g_probeN >= 8 || g_frameNo < 60 || !g_cfg.spellabove.log)
+            return false;
+        const double now = Now();
+        if (g_probeLast > 0.0 && now - g_probeLast < 10.0)
+            return false;
+        g_probeLast = now;
+        ++g_probeN;
+        return true;
+    }
 
     void ProbeRawDraw(IDirect3DDevice9* dev, const DrawCall& c)
     {
@@ -922,22 +931,46 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             SpellAboveRawDrawPrim(dev, c.prim, c.startVertex, c.primCount);
     }
 
-    unsigned ProbeQuery(IDirect3DDevice9* dev, IDirect3DQuery9* q, const DrawCall& c)
+    void ClearLayer(IDirect3DDevice9* dev);
+    unsigned CountLayerPx(IDirect3DDevice9* dev);
+
+    // Diagnostic (layer7), see ProbeDue: "on" is the layer drawn with the client's depth test, "off" the
+    // layer as the capture now draws it (depth test off). The layer is left holding this draw alone.
+    void ProbeDepthOn(IDirect3DDevice9* dev, const DrawCall& c, IDirect3DSurface9* curRT, int ti)
     {
-        q->lpVtbl->Issue(q, D3DISSUE_BEGIN);
+        if (!curRT)
+            return;
+        auto* d = dev->lpVtbl;
+        DWORD oldCw = 0, oldZw = 0, oldFunc = 0, oldSt = 0, oldZ = 0;
+        d->GetRenderState(dev, D3DRS_COLORWRITEENABLE, &oldCw);
+        d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
+        d->GetRenderState(dev, D3DRS_ZFUNC, &oldFunc);
+        d->GetRenderState(dev, D3DRS_STENCILENABLE, &oldSt);
+        d->GetRenderState(dev, D3DRS_ZENABLE, &oldZ);
+        IDirect3DSurface9* boundDS = nullptr;
+        d->GetDepthStencilSurface(dev, &boundDS);
+        // 1. the client's depth test on, colour mask as the client's
+        ClearLayer(dev);
+        d->SetRenderState(dev, D3DRS_ZENABLE, TRUE);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
         ProbeRawDraw(dev, c);
-        q->lpVtbl->Issue(q, D3DISSUE_END);
-        DWORD samples = 0;
-        for (int i = 0; i < 40000; ++i)
-        {
-            const HRESULT hr = q->lpVtbl->GetData(q, &samples, sizeof(samples), D3DGETDATA_FLUSH);
-            if (hr == S_OK)
-                return samples;
-            if (FAILED(hr))
-                return 0xFFFFFFFFu;
-            Sleep(0);
-        }
-        return 0xFFFFFFFEu;
+        const unsigned onPx = CountLayerPx(dev);
+        // 2. the depth test off, as the capture draws it: the layer put back to this draw alone
+        ClearLayer(dev);
+        d->SetRenderState(dev, D3DRS_ZENABLE, D3DZB_FALSE);
+        ProbeRawDraw(dev, c);
+        const unsigned offPx = CountLayerPx(dev);
+        d->SetRenderState(dev, D3DRS_ZENABLE, oldZ);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
+        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
+        d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
+        Log("spellabove: depth probe3 %s: on px %u off px %u (mask 0x%lX ztest %lu func %lu zwrite %lu stencil %lu DS %p)",
+            ti >= 0 ? SpellTexName(ti) : "?", onPx, offPx, oldCw, oldZ, oldFunc, oldZw, oldSt, boundDS);
+        if (boundDS) boundDS->lpVtbl->Release(boundDS);
     }
 
     void ClearLayer(IDirect3DDevice9* dev)
@@ -997,84 +1030,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         if (sys) sys->lpVtbl->Release(sys);
         if (rt) rt->lpVtbl->Release(rt);
         return nz;
-    }
-
-    void ProbeDepth(IDirect3DDevice9* dev, const DrawCall& c, IDirect3DSurface9* curRT, DWORD clientZ, int ti)
-    {
-        if (g_probeDone || !curRT)
-            return;
-        auto* d = dev->lpVtbl;
-        IDirect3DQuery9* q = nullptr;
-        if (FAILED(d->CreateQuery(dev, D3DQUERYTYPE_OCCLUSION, &q)) || !q)
-        {
-            g_probeDone = true;
-            Log("spellabove: depth probe2: CreateQuery failed");
-            return;
-        }
-        DWORD oldCw = 0, oldZw = 0, oldFunc = 0;
-        d->GetRenderState(dev, D3DRS_COLORWRITEENABLE, &oldCw);
-        d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
-        d->GetRenderState(dev, D3DRS_ZFUNC, &oldFunc);
-        IDirect3DSurface9* boundDS = nullptr;
-        d->GetDepthStencilSurface(dev, &boundDS);
-        d->SetRenderState(dev, D3DRS_ZENABLE, TRUE);
-        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
-        const auto fresh = [&]() {
-            SpellAboveRawSetRT(dev, 0, curRT);
-            SpellAboveRawSetRT(dev, 0, g_layerSurf);
-        };
-
-        // 1. the pass the normal draw ran in, client's mask, client's ZFUNC, no query
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
-        ProbeRawDraw(dev, c);
-        const unsigned samePass = CountLayerPx(dev);
-
-        // 2. fresh pass, client's mask, client's ZFUNC, no query
-        fresh();
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
-        ProbeRawDraw(dev, c);
-        const unsigned newPass = CountLayerPx(dev);
-
-        // 3. fresh pass, client's mask, ZFUNC ALWAYS, no query
-        fresh();
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_ZFUNC, D3DCMP_ALWAYS);
-        ProbeRawDraw(dev, c);
-        const unsigned alwaysPx = CountLayerPx(dev);
-
-        // 4. fresh pass, colour writes off, client's ZFUNC, occlusion query
-        fresh();
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0);
-        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
-        const unsigned qMask0 = ProbeQuery(dev, q, c);
-        const unsigned pxMask0 = CountLayerPx(dev);
-
-        // 5. fresh pass, client's mask, client's ZFUNC, occlusion query
-        fresh();
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
-        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
-        const unsigned qMaskOn = ProbeQuery(dev, q, c);
-        const unsigned pxMaskOn = CountLayerPx(dev);
-
-        // leave the layer empty for the rest of the frame
-        fresh();
-        ClearLayer(dev);
-        d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
-        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
-        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
-        d->SetRenderState(dev, D3DRS_ZENABLE, clientZ);
-        Log("spellabove: depth probe2 %s: mask 0x%lX ztest %lu func %lu zwrite %lu DS %p; px samePass %u newPass %u always %u "
-            "mask0 px %u q %u; maskOn px %u q %u",
-            ti >= 0 ? SpellTexName(ti) : "?", oldCw, clientZ, oldFunc, oldZw, boundDS, samePass, newPass, alwaysPx,
-            pxMask0, qMask0, pxMaskOn, qMaskOn);
-        if (boundDS) boundDS->lpVtbl->Release(boundDS);
-        q->lpVtbl->Release(q);
-        if (++g_probeDraws >= 2)
-            g_probeDone = true;
     }
 
     bool EnsureLayer(IDirect3DDevice9* dev)
@@ -1333,10 +1288,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
         // --- draw it into the spell layer, right now, against the world's own depth ------------------------
         // The device already holds this draw's state, streams and indices (the live vertex buffer: nothing
-        // is locked or copied): only the render target and two depth states are switched (straight through
+        // is locked or copied): only the render target and the depth states are switched (straight through
         // the device where the hooks must not see it), the client's own draw call is made once, and
-        // everything is put back. The depth buffer is the world's own, read-only (ZWRITE off): the hardware
-        // depth test hides the effect behind what already stands in front, exactly as for the client's draw.
+        // everything is put back. The layer is drawn with the depth test OFF (layer7): the test against the
+        // client's depth rejected every fragment on ordinary frames (layer4f..layer6: the layer stayed empty
+        // whenever ZENABLE was left on, and was full on the diagnostic frames that turned it off; layer6's
+        // probe only ever ran on the first frame of the session, when the depth buffer was still mostly
+        // empty). ZWRITE stays off so the world's depth is never touched. ProbeDepthOn measures the depth
+        // test on ordinary frames so the world can hide the effects behind it again later.
         IDirect3DSurface9* curRT = nullptr;
         if (FAILED(d->GetRenderTarget(dev, 0, &curRT)) || !curRT)
         {
@@ -1362,13 +1321,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (oldScis) d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, oldScis);
             if (oldCw != 0xF) d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
         }
-        if (DgnDue())
-            g_dgnNoDepth = true;
         DWORD oldZw = 0, oldSt = 0, oldZ = TRUE;
         d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZw);
         d->GetRenderState(dev, D3DRS_STENCILENABLE, &oldSt);
         d->GetRenderState(dev, D3DRS_ZENABLE, &oldZ);
-        if (g_dgnNoDepth && !g_dgnCaptureLogged)
+        if (!g_dgnCaptureLogged)
         {
             g_dgnCaptureLogged = true;
             D3DSURFACE_DESC rd = {}, dd = {};
@@ -1377,16 +1334,15 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->GetDepthStencilSurface(dev, &cds);
             if (cds) { cds->lpVtbl->GetDesc(cds, &dd); cds->lpVtbl->Release(cds); }
             Log("spellabove: capture diag: layer %ux%u fmt %u ms %d, RT %ux%u fmt %u ms %d, DS %ux%u fmt %u ms %d, "
-                "ztest %lu zwrite %lu, depth off this frame %d",
+                "ztest %lu zwrite %lu, layer drawn with the depth test off",
                 g_layerW, g_layerH, static_cast<unsigned>(g_layerFmt), static_cast<int>(g_layerMs),
                 rd.Width, rd.Height, static_cast<unsigned>(rd.Format), static_cast<int>(rd.MultiSampleType),
                 dd.Width, dd.Height, static_cast<unsigned>(dd.Format), static_cast<int>(dd.MultiSampleType),
-                oldZ, oldZw, g_dgnNoDepth ? 1 : 0);
+                oldZ, oldZw);
         }
-        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);   // the world's depth is only read, never changed
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);   // the world's depth is never changed
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
-        if (g_dgnNoDepth)
-            d->SetRenderState(dev, D3DRS_ZENABLE, D3DZB_FALSE);
+        d->SetRenderState(dev, D3DRS_ZENABLE, D3DZB_FALSE);
         HRESULT hrDraw;
         if (c.up)
         {
@@ -1401,12 +1357,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                                               c.primCount);
         else
             hrDraw = SpellAboveRawDrawPrim(dev, c.prim, c.startVertex, c.primCount);
-        if (g_dgnNoDepth)
-            d->SetRenderState(dev, D3DRS_ZENABLE, oldZ);
+        d->SetRenderState(dev, D3DRS_ZENABLE, oldZ);
         if (oldSt) d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
         d->SetRenderState(dev, D3DRS_ZWRITEENABLE, oldZw);
-        if (g_dgnNoDepth)
-            ProbeDepth(dev, c, curRT, oldZ, ti);
+        if (ProbeDue())
+            ProbeDepthOn(dev, c, curRT, ti);
         const HRESULT hrBack = SpellAboveRawSetRT(dev, 0, curRT);
         curRT->lpVtbl->Release(curRT);
         if (FAILED(hrDraw) || FAILED(hrBack))
@@ -1614,7 +1569,6 @@ void SpellAboveFrameBegin()
     if (!g_replaySeen)
         g_nightDarkenedLast = false;
     g_replaySeen = false;
-    g_dgnNoDepth = false;
     g_dgnCaptureLogged = false;
     g_layerUsed = false;
     g_layerCleared = false;
@@ -1915,12 +1869,12 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         IDirect3DSurface9* bb = nullptr;
         d->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
         Log("spellabove: composite diag #%u: quad hr=0x%08X, RT==BB %d, rt %ux%u ms %d, DS %ux%u fmt %u ms %d, "
-            "vp %lu,%lu %lux%lu, readback %s, changed px %u, added red %llu, layer nonzero px %u, depth-off %d, "
+            "vp %lu,%lu %lux%lu, readback %s, changed px %u, added red %llu, layer nonzero px %u, "
             "seen %u matched %u swallowed %u ff %u models %u cleared %d",
             g_dgnN, hrQuad, bb && bb == oldRT ? 1 : 0, rtD.Width, rtD.Height,
             static_cast<int>(rtD.MultiSampleType), dds.Width, dds.Height, static_cast<unsigned>(dds.Format),
             static_cast<int>(dds.MultiSampleType), full.X, full.Y, full.Width, full.Height,
-            readOk ? "ok" : "failed", changed, added, g_diagLayerPx, g_dgnNoDepth ? 1 : 0,
+            readOk ? "ok" : "failed", changed, added, g_diagLayerPx,
             g_seen, g_matched, g_swallowed, g_ffCount, g_modelCount, g_layerCleared ? 1 : 0);
         if (bb) bb->lpVtbl->Release(bb);
     }
