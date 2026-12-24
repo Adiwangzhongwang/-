@@ -254,9 +254,12 @@ namespace
     // v32: the layer's depth record. A plain INTZ depth TEXTURE (D3DUSAGE_DEPTHSTENCIL, like depth.cpp's
     // world depth): bound as the layer's depth surface while the layer is drawn into, and sampled by the
     // composite shader afterwards (s1). The layer's draws write their z into it (ZFUNC ALWAYS, ZWRITE on).
-    IDirect3DSurface9*  g_layerDepth = nullptr;     // its surface, bound as the layer's depth
-    IDirect3DTexture9*  g_layerDepthTex = nullptr;  // the texture, sampled by the composite
+    IDirect3DSurface9*  g_layerDepth = nullptr;     // plain INTZ depth surface the layer draws into
+    IDirect3DTexture9*  g_layerDepthTex = nullptr;  // plain INTZ texture the depth is resolved into, sampled by the composite
+    IDirect3DSurface9*  g_layerDepthResolve = nullptr;  // its surface, the StretchRect target
     bool                g_layerDepthOk = true;      // the depth texture exists
+    bool                g_layerDepthResolved = false;  // this frame's depth resolve succeeded
+    bool                g_layerDepthResolveFailLogged = false;
 
     IDirect3DStateBlock9* g_sb = nullptr;
     bool                  g_failed = false;
@@ -1208,24 +1211,29 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         SafeRelease(g_resolveSurf);
         SafeRelease(g_resolveTex);
         SafeRelease(g_layerSurf);
+        SafeRelease(g_layerDepthResolve);
         SafeRelease(g_layerDepth);
         SafeRelease(g_layerDepthTex);
         g_layerW = g_layerH = 0;
         if (!CreateLayerTargets(dev, desc))
             return false;
-        // v32: the layer's depth record, a plain INTZ depth TEXTURE (D3DUSAGE_DEPTHSTENCIL, like depth.cpp's
-        // world depth): its surface is bound while the layer is drawn into (the draws write their z into it)
-        // and the texture is sampled by the composite shader afterwards.
-        HRESULT hdep = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ,
-                                        D3DPOOL_DEFAULT, &g_layerDepthTex, nullptr);
+        // The layer's depth record, made like the world's multisampled depth in depth.cpp: a plain INTZ
+        // DEPTH-STENCIL SURFACE is drawn into, then resolved into a plain INTZ TEXTURE for the composite to
+        // sample. Binding a texture-backed depth surface directly read back ~0.996 everywhere here.
+        HRESULT hdep = d->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, D3DMULTISAMPLE_NONE, 0,
+                                                    FALSE, &g_layerDepth, nullptr);
+        if (SUCCEEDED(hdep) && g_layerDepth)
+            hdep = d->CreateTexture(dev, desc.Width, desc.Height, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ,
+                                    D3DPOOL_DEFAULT, &g_layerDepthTex, nullptr);
         if (SUCCEEDED(hdep) && g_layerDepthTex)
-            hdep = g_layerDepthTex->lpVtbl->GetSurfaceLevel(g_layerDepthTex, 0, &g_layerDepth);
-        if (FAILED(hdep) || !g_layerDepth)
+            hdep = g_layerDepthTex->lpVtbl->GetSurfaceLevel(g_layerDepthTex, 0, &g_layerDepthResolve);
+        if (FAILED(hdep) || !g_layerDepth || !g_layerDepthTex || !g_layerDepthResolve)
         {
+            SafeRelease(g_layerDepthResolve);
             SafeRelease(g_layerDepth);
             SafeRelease(g_layerDepthTex);
             g_layerDepthOk = false;
-            Log("spellabove: no depth texture for the layer (hr=0x%08X): the effects are not hidden by what "
+            Log("spellabove: no depth target for the layer (hr=0x%08X): the effects are not hidden by what "
                 "stands in front", hdep);
         }
         g_layerOkFrame = true;
@@ -1798,6 +1806,7 @@ void SpellAboveReset()
     SafeRelease(g_layerSurf);
     SafeRelease(g_resolveSurf);
     SafeRelease(g_resolveTex);
+    SafeRelease(g_layerDepthResolve);
     SafeRelease(g_layerDepth);
     SafeRelease(g_layerDepthTex);
     SafeRelease(g_compVs);
@@ -1922,6 +1931,17 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         }
         return;
     }
+    // Resolve the layer's depth record into its sampleable INTZ texture, the same way depth.cpp resolves
+    // the world's depth. A failed resolve means "no occlusion" rather than hiding every effect.
+    HRESULT hrDepthRes = E_FAIL;
+    if (g_layerDepth && g_layerDepthResolve)
+        hrDepthRes = SpellAboveRawStretchRect(dev, g_layerDepth, nullptr, g_layerDepthResolve, nullptr, D3DTEXF_NONE);
+    g_layerDepthResolved = SUCCEEDED(hrDepthRes) && g_layerDepthTex != nullptr;
+    if (!g_layerDepthResolved && !g_layerDepthResolveFailLogged)
+    {
+        g_layerDepthResolveFailLogged = true;
+        Log("spellabove: resolving the layer depth failed (hr=0x%08X): effects are added without occlusion", hrDepthRes);
+    }
     // v33: on a few frames, measure the resolved layer's colour before the composite adds it.
     const bool diagNow = DiagDue();   // DEBUG: measure layer colour and depths on a few frames
     if (diagNow)
@@ -2005,10 +2025,11 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
     // v34: the depth compare is back on: a layer pixel is added only where its recorded depth is at or
     // in front of the world's.
     IDirect3DTexture9* worldDepthTex = DepthWorldTexture();
+    IDirect3DTexture9* layerDepthTex = g_layerDepthResolved ? g_layerDepthTex : nullptr;
     IDirect3DBaseTexture9* compTex[kStages] = {
         reinterpret_cast<IDirect3DBaseTexture9*>(g_resolveTex),
-        reinterpret_cast<IDirect3DBaseTexture9*>(g_layerDepthTex),
-        reinterpret_cast<IDirect3DBaseTexture9*>(worldDepthTex ? worldDepthTex : g_layerDepthTex),
+        reinterpret_cast<IDirect3DBaseTexture9*>(layerDepthTex ? layerDepthTex : (worldDepthTex ? worldDepthTex : g_layerDepthTex)),
+        reinterpret_cast<IDirect3DBaseTexture9*>(worldDepthTex ? worldDepthTex : (layerDepthTex ? layerDepthTex : g_layerDepthTex)),
         nullptr,
     };
     for (int s = 0; s < kStages; ++s)
@@ -2058,7 +2079,7 @@ void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened)
         g_loggedComp = true;
         Log("spellabove: first composite: quad hr=0x%08X, shaders vs %p ps %p, layer %ux%u, layer depth %s, world "
             "depth %s, keepSpells %.0f (c0 %.2f)", hrQuad, g_compVs, g_compPs, g_layerW, g_layerH,
-            g_layerDepthTex ? "yes" : "no", DepthWorldTexture() ? "yes" : "no", g_cfg.night.keepSpells,
+            g_layerDepthResolved ? "resolved" : "unresolved", DepthWorldTexture() ? "yes" : "no", g_cfg.night.keepSpells,
             g_cfg.night.keepSpells * 0.01f);
     }
     // v33: measure the layer depth and the world depth on a few frames (after the composite, before the
