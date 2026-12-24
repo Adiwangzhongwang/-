@@ -104,7 +104,7 @@ struct SpellAboveSettings
     bool enabled   = true;
     bool ff        = true;    // fixed-function particles, ground fields, ribbons
     bool models    = true;    // shader-drawn spell models
-    bool single    = false;   // DEBUG: keep the original draw visible while diagnosing the layer
+    bool single    = true;    // the client's own draw is not forwarded: the replay draws the effect once
     bool log       = true;    // DEBUG: periodic layer diagnostics on
     int  maxDraws  = 256;
     int  maxModels = 256;
