@@ -1476,6 +1476,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             SUCCEEDED(SpellAboveRawSetDS(dev, g_layerDepth));
         if (!useDepth)
             SpellAboveRawSetDS(dev, nullptr);
+        // The layer's depth record must use the standard 0..1 depth range; never inherit a client viewport
+        // that maps z differently while drawing into another target.
+        D3DVIEWPORT9 oldLayerVp = {};
+        d->GetViewport(dev, &oldLayerVp);
+        D3DVIEWPORT9 layerVp = { 0, 0, g_layerW, g_layerH, 0.0f, 1.0f };
+        d->SetViewport(dev, &layerVp);
         if (!g_layerCleared)
         {
             g_layerCleared = true;
@@ -1532,6 +1538,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->GetRenderState(dev, D3DRS_SLOPESCALEDEPTHBIAS, &devSlope);
         }
         hrDraw = doDraw();
+        d->SetViewport(dev, &oldLayerVp);
         if (oldSt)
             d->SetRenderState(dev, D3DRS_STENCILENABLE, oldSt);
         d->SetRenderState(dev, D3DRS_ZFUNC, oldFunc);
@@ -1556,13 +1563,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             D3DVIEWPORT9 vp = {};
             d->GetViewport(dev, &vp);
             Log("spellabove: first layer draw: target %ux%u fmt %u ms %d, depth %ux%u fmt %u ms %d, viewport "
-                "%lu,%lu %lux%lu; set layer hr=0x%08X, clear hr=0x%08X, draw hr=0x%08X, restore hr=0x%08X; prim %d "
+                "%lu,%lu %lux%lu z %.4f..%.4f; set layer hr=0x%08X, clear hr=0x%08X, draw hr=0x%08X, restore hr=0x%08X; prim %d "
                 "pc %u; layer ms %d, depth record %s (client zfunc %lu, zwrite %lu, bias 0x%08X); layer pass device: "
                 "z %lu func %lu zwrite %lu bias 0x%08X slope 0x%08X",
                 rtDesc.Width, rtDesc.Height, static_cast<unsigned>(rtDesc.Format),
                 static_cast<int>(rtDesc.MultiSampleType), dsDesc.Width, dsDesc.Height,
                 static_cast<unsigned>(dsDesc.Format), static_cast<int>(dsDesc.MultiSampleType), vp.X, vp.Y, vp.Width,
-                vp.Height, hrSet, hrClear, hrDraw, hrBack, static_cast<int>(c.prim), c.primCount,
+                vp.Height, vp.MinZ, vp.MaxZ, hrSet, hrClear, hrDraw, hrBack, static_cast<int>(c.prim), c.primCount,
                 static_cast<int>(g_layerMs), useDepth ? "on" : "off", oldFunc, oldZw, oldBias, devZ, devFunc, devZw,
                 devBias, devSlope);
         }
