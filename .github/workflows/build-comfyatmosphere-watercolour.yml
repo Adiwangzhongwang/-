@@ -56,8 +56,11 @@ jobs:
           grep -n "gLakeDeep" src/water.cpp
           grep -n "splitColour" comfyatmos.ini
           grep -n "COMFYATMOSPHERE_WATER_SPLIT" addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "独立水域颜色" addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "WindowDefaultText" addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "默认：" addon/ComfyAtmosphere/ComfyAtmosphere.lua
           echo "--- verify no spell code ---"
-          if grep -rniE "spellabove|spelllight|spelltex|spellgeo|spellprobe|spellglow|comfySpell" src addon comfyatmos.ini CMakeLists.txt; then
+          if grep -rniE "spellabove|spelllight|spelltex|spellgeo|spellprobe|spellglow|comfySpell|技能光照" src addon comfyatmos.ini CMakeLists.txt; then
             echo "::error::spell code found"; exit 1
           fi
 
