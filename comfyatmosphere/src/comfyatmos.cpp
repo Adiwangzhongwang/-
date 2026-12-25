@@ -3091,10 +3091,11 @@ namespace
     // lava and slime, so its texture has to look like water.
     // kClientWater (2026-12-26): the client's water drawn with the fixed-function pipeline (no pixel shader), as
     // the test client draws Stormwind's fountain basins and canals: vertex format 0x152, a grid of 64 vertices or
-    // more, blended, depth writes off, a water-coloured texture (texture 46B4D600, 64x64, 200 triangles a draw).
-    // Our pass is not made for it (its shaders go with the client's shader water), so the client keeps drawing it;
-    // but held additive draws made before it are drawn before it, as the client drew them, so the fountain's
-    // spray stays under the water on every frame instead of waiting for the world's end above it.
+    // more, blended src alpha / one minus src alpha (not an additive glow), depth writes off (texture 4689A168,
+    // 64x64, 200 triangles a draw). Our pass is not made for it (its shaders go with the client's shader water),
+    // so the client keeps drawing it; but held additive draws made before it are drawn before it, as the client
+    // drew them, so the fountain's spray stays under the water on every frame instead of waiting for the world's
+    // end above it.
     enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater, kClientWater };
 
     bool g_ffWaterLogged = false;
@@ -3118,13 +3119,26 @@ namespace
         dev->lpVtbl->GetFVF(dev, &fvf);
         if (!ps)
         {
-            if (fvf == 0x152 && nv >= 64 && WaterTextureIsWater(dev))
+            // The client's fixed-function water (the test client draws Stormwind's fountain basins and canals so,
+            // 2026-12-26: vertex format 0x152, 200 triangles a chunk, blended src alpha / one minus src alpha,
+            // depth writes off, texture 4689A168 64x64 whose colour is yellow: the blue is the vertices'). Its
+            // texture is not water-coloured, so the colour test of WaterTextureIsWater (for the shader water we
+            // draw ourselves) would leave it out; what tells it from the additive glows of the same format (the
+            // lamps, dst ONE) is the blend: it darkens what is behind it.
+            DWORD src = 0, dst = 0;
+            dev->lpVtbl->GetRenderState(dev, D3DRS_SRCBLEND, &src);
+            dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
+            if (fvf == 0x152 && nv >= 64 && dst != D3DBLEND_ONE && dst != D3DBLEND_ZERO)
             {
                 if (!g_ffWaterLogged)
                 {
                     g_ffWaterLogged = true;
+                    IDirect3DBaseTexture9* tex = nullptr;
+                    dev->lpVtbl->GetTexture(dev, 0, &tex);
                     Log("water: the client's own water, drawn fixed-function (no pixel shader, vertex format 0x152, "
-                        "%u vertices): the client keeps it, held draws go under it", nv);
+                        "%u vertices, blend %lu/%lu, texture %p): the client keeps it, held draws go under it", nv,
+                        src, dst, tex);
+                    if (tex) tex->lpVtbl->Release(tex);
                 }
                 return kClientWater;
             }
