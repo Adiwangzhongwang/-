@@ -9,7 +9,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev);  // before the UI, after the volumetri
 void LampGlowReset();                      // before Reset
 void LampGlowProbe();                      // log the next draw
 bool LampGlowNightDarkened();              // the last LampGlowDraw applied Night Darkness (spellabove.cpp)
-float LampGlowDayScale();                  // the lamps' daytime share: [lamps] day by day, 1 at night (spelllight.cpp)
+float LampGlowNightWeight();               // 0 by day, 1 at night, eased over [night] fade hours (spelllight.cpp)
 
 // The fog the world was drawn with, as sent to the device (comfyatmos.cpp): false before the client set one.
 bool WorldFog(float& start, float& end);

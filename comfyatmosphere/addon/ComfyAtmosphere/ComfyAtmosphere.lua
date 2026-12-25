@@ -536,21 +536,19 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
-		-- [spellabove] light: a glowing point light at a spell's orb (the casting hand and the missile in
-		-- flight) in the spell's own colour, lighting the fog and the surfaces near it.
+		-- Spell lights (spelllight.cpp): the "技能光照" checkbox. A night effect: the lights fade out by day.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT",
-		desc = "施法时手部与飞行中的法术发射物发出对应技能颜色的光晕，并照亮附近的地面与墙壁。需要开启体积光。",
+		desc = "夜间施法时，手部与飞行中的法术发射物发出与技能颜色相符的光晕，并照亮周围的地面。白天自动淡出。",
 		type = "checkbutton",
 		cvar = "comfySpellLight",
-		dependency = { "comfyVolume", "1" },
 	},
 	{
-		-- Percent: [spellabove] lightGlow (the light on surfaces follows at 0.75 of it). Only usable while
-		-- "Spell Light" is ticked.
+		-- The one strength dial: scales the glow in the air and the light on the surfaces together. Only
+		-- usable while "技能光照" is ticked.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT_STRENGTH",
-		desc = "技能光晕与照亮附近地面的强度。仅在勾选“技能光照”时可调。",
+		desc = "技能光晕与照亮的强度。只在勾选“技能光照”后可以调整。",
 		type = "slider",
-		cvar = "comfySpellLightGlow",
+		cvar = "comfySpellLightStrength",
 		dependency = { "comfySpellLight", "1" },
 		minval = 0,
 		maxval = 100,
@@ -2363,7 +2361,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "灯光", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLanternLight", "comfyTorchLight",
-	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightGlow", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightStrength", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "阴影", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",

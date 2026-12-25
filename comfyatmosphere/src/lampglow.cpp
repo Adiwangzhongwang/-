@@ -99,6 +99,7 @@ float4 gInv2 : register(c2);
 float4 gInv3 : register(c3);
 float4 gZ    : register(c4);        // the world viewport's MinZ, 1 / (MaxZ - MinZ), -, softness^2
 float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage
+float4 gDk   : register(c6);        // the night's factor on the world (xyz): a spell glow lifts its tint
 #if NL > 0
 float4 gPos[NL] : register(c8);      // each light: camera-relative position, 1 / reach^2
 float4 gCol[NL] : register(c40);     // each light: colour x gain x density x fade
@@ -116,6 +117,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         return float4(saturate(len / 50.0).xxx, 0.0);                      // debug 2: distance read, white = 50 yd
     len += gM.x;
     float3 sum = 0.0;
+    float  scov = 0.0;
     // Unrolled: a loop indexes the arrays by comparing against every element, 32 compares a light. And
     // with no break: an early break after the last light compiled so that the first light's glow was lost,
     // and the nearest lamp never glowed (2026-09-28). An unused slot has a reach too short to pass the test.
@@ -130,10 +132,19 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         {
             float rh = rsqrt(h2);
             float g  = (atan((len - t0) * rh) + atan(t0 * rh)) * rh;
-            sum += gCol[i].rgb * (g * w * w);
+            float gk = g * w * w;
+            sum += gCol[i].rgb * gk;
+            if (gCol[i].a > 0.5)
+                scov = max(scov, gk);
         }
     }
 #endif
+    // A spell's glow (gCol.a = 1) is added over the night-darkened scene, which the moonlight tint leaves
+    // blue: a warm glow over that blue read lavender (the owner, 2026-12-26). Under the glow's core the
+    // night's tint is lifted toward neutral (only upwards: an additive pass cannot subtract) in proportion
+    // to the glow, so the halo keeps the spell's own hue. By day gDk is 1 and the lift is 0.
+    float3 dk = clamp(gDk.rgb, 0.0, 1.0);
+    sum += max(max(max(dk.x, dk.y), dk.z) - dk, 0.0) * saturate(scov * 0.25);
     // Nothing but a plain number in 0..16 leaves here: a NaN fails both tests.
     sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
     return float4(sum, 0.0);
@@ -180,11 +191,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     N = dot(N, P) > 0.0 ? -N : N;
     float3 dark = float3(gZ.zw, gN.x);
     float3 sky  = gN.yzw;
-    float  da   = min(min(min(dark.r, dark.g), dark.b), 1.0);
     float  sa   = min(min(min(sky.r, sky.g), sky.b), 1.0);
     if (raw >= 0.99999)
         return float4(sky - sa, sa);                                       // the sky: nothing to light
     float3 sum = 0.0;
+    float3 ssum = 0.0;
+    float  scov = 0.0;
 #if NL > 0
     [unroll] for (int i = 0; i < NL; ++i)                                   // no break: see the glow shader
     {
@@ -200,12 +212,27 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (gCol[i].a > 0.5)
                 ndl = saturate(0.45 + 0.55 * ndl);
             // A torch's falloff; held at its value half a yard out, so a lamp's own post does not burn white.
-            sum += gCol[i].rgb * (ndl * w * w / max(0.7 * dist + 0.03 * d2, 0.36));
+            float s = ndl * w * w / max(0.7 * dist + 0.03 * d2, 0.36);
+            if (gCol[i].a > 0.5)
+            {
+                ssum += gCol[i].rgb * s;
+                scov = max(scov, s);
+            }
+            else
+                sum += gCol[i].rgb * s;
         }
     }
 #endif
     sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
-    return float4(sum + dark - da, da);
+    ssum = (ssum >= 0.0 && ssum < 16.0) ? ssum : 0.0;
+    // A spell light keeps its own hue: the night's moon tint (blue) is taken out of the surface under it in
+    // proportion to the light's falloff, so the warm light does not read lavender over the blue night
+    // (the owner, 2026-12-26). By day dark is 1 and the mix changes nothing.
+    float3 f   = dark + sum;
+    float  cov = saturate(scov * 1.5);
+    f = lerp(f, dot(f, float3(0.2126, 0.7152, 0.0722)).xxx, cov) + ssum;
+    float  fa  = min(min(min(f.r, f.g), f.b), 1.0);
+    return float4(f - fa, fa);
 }
 )HLSL";
 
@@ -398,11 +425,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 }
 
-// The spell lights follow the lamps' daytime strength: DayScale, the same share the lamps' own glow and
-// surface light get ([lamps] day by day, 1 at night, [lamps] indoors inside a building).
-float LampGlowDayScale()
+// How dark it is by the game clock: 0 by day, 1 at night, a straight ramp over [night] fade hours from dusk
+// and from dawn (sun.cpp's NightWeight). The spell lights are a night effect (spelllight.cpp): they fade
+// out with the dusk's end and in with the dawn's, and are out all day.
+float LampGlowNightWeight()
 {
-    return DayScale();
+    float hour = 0.0f;
+    return ClientHour(hour) ? NightWeight(hour) : 1.0f;
 }
 
 // The lamps' own part: the glow and their light on surfaces.
@@ -878,6 +907,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     // The glow, over each tile with a light; in a debug view over every tile, black where there is none.
     auto drawGlow = [&]() {
         d->SetPixelShaderConstantF(dev, 4, pc + 16, 2);
+        const float dk4[4] = { darkWorld[0], darkWorld[1], darkWorld[2], 0.0f };
+        d->SetPixelShaderConstantF(dev, 6, dk4, 1);
         drawLayer(glowL, l.debug != 0, g_ps, col);
     };
 

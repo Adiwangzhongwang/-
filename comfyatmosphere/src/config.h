@@ -109,18 +109,12 @@ struct SpellAboveSettings
     int  maxDraws  = 256;
     int  maxModels = 256;
     int  probe     = 0;
-    // Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb (hand and missile),
-    // drawn through lampglow.cpp's fog glow and surface light passes.
-    bool  light        = true;    // the in-game box "Spell Light"; off = no spell lights
-    float lightGlow    = 20.0f;   // % brightness of their glow in the air ("Spell Light Strength")
-    float lightSurface = 15.0f;   // % brightness of their light on the surfaces near them (0.75 x lightGlow
-                                  // from the strength control)
-    float lightReach   = 10.0f;   // yards their light reaches (0 = each spell's own, 1..60)
-    // Their strength and reach by day follow the lamps' daytime light ([lamps] day, "Lamps by Day"): this
-    // is the value of that dial at which a spell's light is at full strength (its lightGlow / lightSurface /
-    // lightReach). Below it both dim and shrink in proportion; 0 puts them out. At night, and indoors as
-    // [lamps] indoors says, they are never more than full.
-    float lightDayFull = 29.0f;   // % of [lamps] day that counts as full strength (1..100)
+    // Spell lights (spelllight.cpp, 2026-12-26): a glowing light at the casting hand and the flying missile
+    // of every skill, in the skill's own colour, at night only. The checkbox "技能光照" ([spellabove] light)
+    // and the one strength dial "技能光照强度" ([spellabove] lightStrength, 0..100: scales the glow in the air
+    // and the light on the surfaces near the orb together; the slider is greyed out while the box is off).
+    bool  light         = true;
+    float lightStrength = 100.0f;
 };
 
 // Colour saturation by day and by night (grade.cpp, 2026-10-05). Between the two by [night] dusk, dawn and

@@ -65,6 +65,7 @@ namespace
     const wchar_t* kTime    = L"time";
     const wchar_t* kBench   = L"bench";
     const wchar_t* kGeneral = L"general";
+    const wchar_t* kSpellAbove = L"spellabove";
 
     // Each reader notes the key and the value it used (ConfigKeys). The ini's text runs on to any comment,
     // so a number is read from its start.
@@ -498,16 +499,9 @@ void LoadSettings(const wchar_t* ini)
     s.night.indoors  = GetB(kNight, L"indoors", s.night.indoors, ini);
     s.night.keepSpells = Clamp(GetF(kNight, L"keepSpells", s.night.keepSpells, ini), 0.0f, 100.0f);
     s.spellabove.enabled = s.night.keepSpells > 0.0f;
-
-    // Spell orb lights (spelllight.cpp): [spellabove] light, lightGlow, lightSurface, lightReach, lightDayFull.
-    {
-        const wchar_t* kSpellAbove = L"spellabove";
-        s.spellabove.light        = GetB(kSpellAbove, L"light", s.spellabove.light, ini);
-        s.spellabove.lightGlow    = Clamp(GetF(kSpellAbove, L"lightGlow", s.spellabove.lightGlow, ini), 0.0f, 400.0f);
-        s.spellabove.lightSurface = Clamp(GetF(kSpellAbove, L"lightSurface", s.spellabove.lightSurface, ini), 0.0f, 400.0f);
-        s.spellabove.lightReach   = Clamp(GetF(kSpellAbove, L"lightReach", s.spellabove.lightReach, ini), 0.0f, 60.0f);
-        s.spellabove.lightDayFull = Clamp(GetF(kSpellAbove, L"lightDayFull", s.spellabove.lightDayFull, ini), 1.0f, 100.0f);
-    }
+    // Spell lights (spelllight.cpp): the "技能光照" checkbox and its one strength dial.
+    s.spellabove.light = GetB(kSpellAbove, L"light", s.spellabove.light, ini);
+    s.spellabove.lightStrength = Clamp(GetF(kSpellAbove, L"lightStrength", s.spellabove.lightStrength, ini), 0.0f, 100.0f);
 
     s.colour.enabled = GetB(kColour, L"enabled", s.colour.enabled, ini);
     s.lighthouse.enabled = GetB(kLighthouse, L"enabled", s.lighthouse.enabled, ini);
