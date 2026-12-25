@@ -438,6 +438,11 @@ bool SpellsPending()
     return !g_held.empty();
 }
 
+unsigned SpellsPendingCount()
+{
+    return static_cast<unsigned>(g_held.size());
+}
+
 bool SpellsPendingUses(const void* buffer)
 {
     for (size_t i = 0; i < g_bufRefN; ++i)

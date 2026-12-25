@@ -29,6 +29,7 @@ bool SpellsHoldIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT mvi, UIN
 enum SpellFlush { kSpellsAtWorldEnd, kSpellsBufferWrite, kSpellsTarget, kSpellsOther, kSpellsWater, kSpellsFlushKinds };
 void SpellsFlush(IDirect3DDevice9* dev, SpellFlush why);
 bool SpellsPending();
+unsigned SpellsPendingCount();                // how many are held now
 bool SpellsPendingUses(const void* buffer);   // a vertex or index buffer one of them draws from
 void SpellsDrop();                            // let go without drawing: a Reset, the hot reload
 

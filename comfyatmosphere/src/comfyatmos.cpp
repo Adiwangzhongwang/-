@@ -757,6 +757,9 @@ namespace
     {
         if (!SpellsPending())
             return;
+        if (g_probe.active)
+            Log("  [draw %4u] SPELLS FLUSH  %u held draws drawn, cause %d", g_probe.draws, SpellsPendingCount(),
+                static_cast<int>(why));
         const bool was = g_inPass;
         g_inPass = true;
         SpellsFlush(dev, why);
@@ -2090,6 +2093,36 @@ namespace
         const bool boundary = g_probe.boundary != 0xFFFFFFFF && g_probe.draws <= g_probe.boundary + 40;
         if (!early && !boundary)
         {
+            // Probe (2026-12-26): every draw that lays a blended surface over what is behind it without writing
+            // depth and without adding (water, glass, smoke), and every 0x152 draw: where the client's water is
+            // drawn and what it is made of. One frame per probe.
+            {
+                DWORD pb = 0, pz = 1, psrc = 0, pdst = 0, pfvf = 0;
+                dev->lpVtbl->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &pb);
+                dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &pz);
+                dev->lpVtbl->GetRenderState(dev, D3DRS_SRCBLEND, &psrc);
+                dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &pdst);
+                dev->lpVtbl->GetFVF(dev, &pfvf);
+                if (pfvf == 0x152 || (pb && !pz && pdst != D3DBLEND_ONE))
+                {
+                    IDirect3DBaseTexture9* ptex = nullptr;
+                    IDirect3DPixelShader9* pps = nullptr;
+                    dev->lpVtbl->GetTexture(dev, 0, &ptex);
+                    dev->lpVtbl->GetPixelShader(dev, &pps);
+                    UINT tw = 0, th = 0;
+                    if (ptex && ptex->lpVtbl->GetType(ptex) == D3DRTYPE_TEXTURE)
+                    {
+                        D3DSURFACE_DESC td = {};
+                        auto* t2 = reinterpret_cast<IDirect3DTexture9*>(ptex);
+                        if (SUCCEEDED(t2->lpVtbl->GetLevelDesc(t2, 0, &td)))
+                            tw = td.Width, th = td.Height;
+                    }
+                    Log("  [draw %4u] OVER %-15s prims=%u verts=%u tex0=%p %ux%u ps=%p vs=%p blend=%u src=%u dst=%u zw=%u fvf=0x%X",
+                        g_probe.draws, kind, pc, nv, ptex, tw, th, pps, g_vshader, pb, psrc, pdst, pz, pfvf);
+                    if (ptex) ptex->lpVtbl->Release(ptex);
+                    if (pps) pps->lpVtbl->Release(pps);
+                }
+            }
             if (!g_probe.afterPass)
                 return;
             ++g_probe.lateDraws;
@@ -2983,7 +3016,11 @@ namespace
             const bool held = SpellsHoldDraw(dev, prim, sv, pc);
             g_inPass = false;
             if (held)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] HELD Draw          prims=%u verts=%u", g_probe.draws, pc, VertsForPrims(prim, pc));
                 return S_OK;
+            }
         }
         if (!g_hookTiming)
             return g_oDrawPrim(dev, prim, sv, pc);
@@ -3402,7 +3439,11 @@ namespace
             const bool held = SpellsHoldIdx(dev, prim, bvi, mvi, nv, si, pc);
             g_inPass = false;
             if (held)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] HELD DrawIndexed   prims=%u verts=%u", g_probe.draws, pc, nv);
                 return S_OK;
+            }
         }
         return FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
     }
@@ -3423,7 +3464,11 @@ namespace
             const bool held = SpellsHoldUP(dev, prim, pc, VertsForPrims(prim, pc), data, stride);
             g_inPass = false;
             if (held)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] HELD DrawUP        prims=%u verts=%u", g_probe.draws, pc, VertsForPrims(prim, pc));
                 return S_OK;
+            }
         }
         return g_oDrawPrimUP(dev, prim, pc, data, stride);
     }
@@ -3445,7 +3490,11 @@ namespace
             const bool held = SpellsHoldIdxUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
             g_inPass = false;
             if (held)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] HELD DrawIndexedUP prims=%u verts=%u", g_probe.draws, pc, nv);
                 return S_OK;
+            }
         }
         return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
     }
