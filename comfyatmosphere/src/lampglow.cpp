@@ -64,6 +64,7 @@
 #include "volume.h"
 #include "water.h"
 #include "shadercache.h"
+#include "spelllight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -194,6 +195,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         {
             float dist = sqrt(d2);
             float ndl  = saturate(dot(N, L) / max(dist, 1e-3));
+            // A spell light (gCol.a = 1, spelllight.cpp) is soft: it lights the flat ground it lies on or just
+            // above (a hand orb, a missile in flight) without being lifted. Lamps and torches keep N.L.
+            if (gCol[i].a > 0.5)
+                ndl = saturate(0.45 + 0.55 * ndl);
             // A torch's falloff; held at its value half a yard out, so a lamp's own post does not burn white.
             sum += gCol[i].rgb * (ndl * w * w / max(0.7 * dist + 0.03 * d2, 0.36));
         }
@@ -393,6 +398,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 }
 
+// The spell lights follow the lamps' daytime strength: DayScale, the same share the lamps' own glow and
+// surface light get ([lamps] day by day, 1 at night, [lamps] indoors inside a building).
+float LampGlowDayScale()
+{
+    return DayScale();
+}
+
 // The lamps' own part: the glow and their light on surfaces.
 static bool LampsOn()
 {
@@ -497,9 +509,18 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     }
     D3DMATRIX camVP, inv;
     Mul(view, proj, camVP);
+    bool finite = Invert(camVP, inv);
+    for (int r = 0; r < 4 && finite; ++r)
+        for (int c = 0; c < 4; ++c)
+            if (!std::isfinite(inv.m[r][c])) { finite = false; break; }
+    if (!finite)
+        return false;
+    D3DMATRIX invView = {};
+    if (!Invert(view, invView))
+        invView = {};
 
     static LampLight lights[kLampsMax];
-    int found = LampsOn() ? LampsGather(cam, camVP, lights, kLampsMax) : 0;
+    int found = LampsOn() ? LampsGather(cam, camVP, lights, kLampsMax - kSpellLightMax) : 0;
     // The lighthouses' lamps (2026-10-05, the owner): each lights the surfaces round it, the tower's top and the
     // rocks below, so Night Darkness is cut round it as round a street lamp. A fill light: the glow is beacon.cpp's.
     if (LampsOn())
@@ -510,6 +531,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         for (int i = 0; i < nl && found < kLampsMax; ++i)
         {
             LampLight& L = lights[found++];
+            L = LampLight{};
             for (int j = 0; j < 3; ++j)
                 L.pos[j] = lh[i][j] - cam[j];
             L.dist = sqrtf(L.pos[0] * L.pos[0] + L.pos[1] * L.pos[1] + L.pos[2] * L.pos[2]);
@@ -523,6 +545,12 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L.fill = true;
         }
     }
+    // The spell lights (spelllight.cpp): the glowing orbs of spells being cast and in flight, as points in
+    // the air that light the fog and the surfaces near them. Kept in the same list as the lamps, nearest
+    // first so a crowded tile keeps them.
+    found += SpellLightGather(lights + found, kLampsMax - found, cam, inv, invView);
+    if (found > 1)
+        std::sort(lights, lights + found, [](const LampLight& a, const LampLight& b) { return a.dist < b.dist; });
     // The night's darkness, drawn in the pass that lights surfaces. Not in a debug view: those show one part
     // alone, over black.
     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f };
@@ -570,9 +598,11 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         // share (Torch Light, Lantern Light): at full strength the fires were too bright, and a camp's torches
         // outshone the lampposts beside it.
         const float share = L.fire ? l.torchLight : l.lanternLight;
-        const float k = gain * l.density * v * share, ks = sgain * (v < 1.0f ? v : 1.0f) * share;
+        // A spell light carries its own gains (spelllight.cpp), not the lamps' dials.
+        const float k  = L.spell ? L.glowGain * v : gain * l.density * v * share;
+        const float ks = L.spell ? L.shineGain * (v < 1.0f ? v : 1.0f) : sgain * (v < 1.0f ? v : 1.0f) * share;
         glows[i]  = (k > 0.0f || l.debug) && !L.fill;
-        shines[i] = ks > 0.0f && l.surface > 0.0f;
+        shines[i] = ks > 0.0f && (L.spell || l.surface > 0.0f);
         pos[i * 4 + 0] = L.pos[0]; pos[i * 4 + 1] = L.pos[1]; pos[i * 4 + 2] = L.pos[2];
         pos[i * 4 + 3] = 1.0f / (L.reach * L.reach);
         for (int c = 0; c < 3; ++c)
@@ -580,7 +610,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             col[i * 4 + c]  = L.colour[c] * k;
             scol[i * 4 + c] = L.colour[c] * ks;
         }
-        col[i * 4 + 3] = scol[i * 4 + 3] = 0.0f;
+        col[i * 4 + 3] = scol[i * 4 + 3] = L.spell ? 1.0f : 0.0f;   // gCol.a: a spell's light (soft N.L)
     }
 
     // Each tile's lights: the glow's and the surfaces'.
@@ -673,6 +703,35 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             fullest = (std::max)(fullest, L->fine[t].count);
     }
 
+    // Spell light diagnostic (spelllight.cpp): while a spell light is held, say every 2 s what the lamp pass
+    // made of it: was it spanned and put into tiles, with what colour and gains.
+    {
+        int spell = 0, spellSpanned = 0, firstSpell = -1;
+        for (int i = 0; i < found; ++i)
+            if (lights[i].spell)
+            {
+                if (firstSpell < 0)
+                    firstSpell = i;
+                ++spell;
+                if (spanned[i])
+                    ++spellSpanned;
+            }
+        static double lastSpellLog = 0.0;
+        const double nowSpell = Now();
+        if (spell > 0 && firstSpell >= 0 && nowSpell - lastSpellLog > 2.0)
+        {
+            lastSpellLog = nowSpell;
+            Log("lampglow: spell lights: %d held, %d spanned; of %d lights: %d glow, %d surface; darkness %d; first at "
+                "(%.1f %.1f %.1f) dist %.1f reach %.1f vis %.2f glowCol (%.3f %.3f %.3f) surfCol (%.3f %.3f %.3f) "
+                "spans %d %d %d %d; overflow %d fullest %d", spell, spellSpanned, found, glowing, shining,
+                dark ? 1 : 0, lights[firstSpell].pos[0], lights[firstSpell].pos[1], lights[firstSpell].pos[2],
+                lights[firstSpell].dist, lights[firstSpell].reach, vis[firstSpell], col[firstSpell * 4],
+                col[firstSpell * 4 + 1], col[firstSpell * 4 + 2], scol[firstSpell * 4], scol[firstSpell * 4 + 1],
+                scol[firstSpell * 4 + 2], spans[firstSpell][0], spans[firstSpell][1], spans[firstSpell][2],
+                spans[firstSpell][3], overflow, fullest);
+        }
+    }
+
     if (logThis)
     {
         MapObjectsLog(player, 20.0f);
@@ -692,13 +751,6 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
                 lights[i].reach, vis[i], mist[i]);
     }
     if (!glowing && !shining && !l.debug && !dark)
-        return false;
-
-    bool finite = Invert(camVP, inv);
-    for (int r = 0; r < 4 && finite; ++r)
-        for (int c = 0; c < 4; ++c)
-            if (!std::isfinite(inv.m[r][c])) { finite = false; break; }
-    if (!finite)
         return false;
 
     if (!EnsureResources(dev))

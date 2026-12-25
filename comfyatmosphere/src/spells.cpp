@@ -35,6 +35,8 @@
 #include <d3d9.h>
 
 #include "common.h"
+#include "config.h"
+#include "spelllight.h"
 #include "spells.h"
 
 #include <cstdio>
@@ -54,6 +56,7 @@ namespace
         D3DPRIMITIVETYPE      prim = D3DPT_TRIANGLELIST;
         INT                   bvi = 0;
         UINT                  mvi = 0, nv = 0, si = 0, sv = 0, pc = 0, stride = 0;
+        UINT                  vbOff = 0;      // stream 0's offset (spell lights, spelllight.cpp)
         D3DFORMAT             fmt = D3DFMT_INDEX16;
         std::vector<BYTE>     verts, idx;     // a UP draw's own copy
         const void*           bufs[5] = {};   // streams 0 to 3 and the indices: compared only, never dereferenced
@@ -257,6 +260,11 @@ namespace
             if (SUCCEEDED(dev->lpVtbl->GetStreamSource(dev, s, &vb, &off, &stride)) && vb)
             {
                 h.bufs[s] = vb;
+                if (s == 0)
+                {
+                    h.vbOff = off;
+                    h.stride = stride;
+                }
                 vb->lpVtbl->Release(vb);
             }
         }
@@ -306,6 +314,47 @@ namespace
         default:                  return 0;
         }
     }
+
+    // A spell orb's light (spelllight.cpp): a held additive draw whose first texture is a spell's gives its
+    // orb's place (a model's first bone, or a fixed-function particle draw's centroid). One texture lookup
+    // per held draw, and nothing at all while the spell lights are off.
+    void NoteLight(IDirect3DDevice9* dev, const Held& h, unsigned drawVerts)
+    {
+        if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light)
+            return;
+        IDirect3DBaseTexture9* tex = nullptr;
+        if (FAILED(dev->lpVtbl->GetTexture(dev, 0, &tex)) || !tex)
+            return;
+        SpellLightDraw d = {};
+        d.tex = tex;
+        d.drawVerts = drawVerts;
+        d.stride = h.stride;
+        d.up = h.kind == kUP || h.kind == kIdxUP;
+        if (d.up)
+        {
+            d.verts = h.verts.data();
+            d.count = h.stride ? static_cast<UINT>(h.verts.size() / h.stride) : 0;
+        }
+        else
+        {
+            d.hasVB = h.bufs[0] != nullptr;
+            d.vb = static_cast<IDirect3DVertexBuffer9*>(const_cast<void*>(h.bufs[0]));
+            d.vbOff = h.vbOff;
+            if (h.kind == kDraw)
+            {
+                d.first = h.sv;
+                d.count = IndexCount(h.prim, h.pc);
+            }
+            else
+            {
+                const long long first = static_cast<long long>(h.bvi) + static_cast<long long>(h.mvi);
+                d.first = first > 0 ? static_cast<UINT>(first) : 0;
+                d.count = h.nv;
+            }
+        }
+        SpellLightNoteHeldDraw(dev, d);
+        tex->lpVtbl->Release(tex);
+    }
 }
 
 void SpellsAttach(const SpellCalls& calls)
@@ -332,6 +381,7 @@ bool SpellsHoldDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT sv, UINT 
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kDraw; h.prim = prim; h.sv = sv; h.pc = pc;
+    NoteLight(dev, h, IndexCount(prim, pc));
     return Keep(std::move(h), t0);
 }
 
@@ -342,6 +392,7 @@ bool SpellsHoldIdx(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, INT bvi, UINT m
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kIdx; h.prim = prim; h.bvi = bvi; h.mvi = mvi; h.nv = nv; h.si = si; h.pc = pc;
+    NoteLight(dev, h, nv);
     return Keep(std::move(h), t0);
 }
 
@@ -355,6 +406,7 @@ bool SpellsHoldUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT pc, UINT nv
         return Refuse(h);
     h.kind = kUP; h.prim = prim; h.pc = pc; h.stride = stride;
     h.verts.assign(static_cast<const BYTE*>(data), static_cast<const BYTE*>(data) + static_cast<size_t>(nv) * stride);
+    NoteLight(dev, h, nv);
     return Keep(std::move(h), t0);
 }
 
@@ -373,6 +425,7 @@ bool SpellsHoldIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT mvi, UIN
                    static_cast<const BYTE*>(data) + static_cast<size_t>(mvi + nv) * stride);
     const size_t isz = static_cast<size_t>(ni) * (fmt == D3DFMT_INDEX32 ? 4 : 2);
     h.idx.assign(static_cast<const BYTE*>(idx), static_cast<const BYTE*>(idx) + isz);
+    NoteLight(dev, h, nv);
     return Keep(std::move(h), t0);
 }
 

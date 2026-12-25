@@ -44,6 +44,9 @@ bool SpellAboveNoteDrawIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT 
 void SpellAboveReplay(IDirect3DDevice9* dev, bool nightDarkened);
 void SpellAboveFrameBegin();   // at Present: the next frame's layer starts empty
 void SpellAboveReset();        // before Reset / at detach: release the device's surfaces and the shadow
+// The geometry identity of a spell model's vertex buffer (spellgeo.cpp), cached per buffer; -1 when the
+// buffer is not a spell model. The spell lights (spelllight.cpp) ask it of the held additive draws.
+int  SpellAboveGeoOfVB(IDirect3DVertexBuffer9* vb, unsigned verts, unsigned stride);
 
 // --- shadow of the device state (spellabove.cpp, v19) -----------------------------------------------
 // comfyatmos.cpp's state hooks call these right before they forward the call, so the shadow always holds

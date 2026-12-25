@@ -112,6 +112,7 @@
 #include "spellabove.h"
 #include "spelltex.h"
 #include "spellgeo.h"
+#include "spelllight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1545,6 +1546,14 @@ void SpellAboveShadowResyncTransforms(IDirect3DDevice9* dev)
         d->GetTransform(dev, static_cast<D3DTRANSFORMSTATETYPE>(D3DTS_TEXTURE0 + s), &g_sh.texXf[s]);
 }
 
+// The geometry identity of a spell model's vertex buffer (spellgeo.cpp), cached per buffer (GeoOfVB);
+// -1 when the buffer is not a spell model. The spell lights (spelllight.cpp) ask it of the held additive
+// draws (spells.cpp), which come here for their vertex shader's place.
+int SpellAboveGeoOfVB(IDirect3DVertexBuffer9* vb, unsigned verts, unsigned stride)
+{
+    return GeoOfVB(vb, verts, stride);
+}
+
 void SpellAboveFrameBegin()
 {
     // If the last frame passed without a compose (no world end seen: no night layer either), do not
@@ -1561,6 +1570,7 @@ void SpellAboveFrameBegin()
     ++g_frameNo;
     ++g_frames;
     SpellTexFrame();
+    SpellLightFrameBegin();
 }
 
 void SpellAboveReset()
@@ -1598,6 +1608,7 @@ void SpellAboveReset()
     g_replayBroken = false;
     g_invApply = g_invMul = g_invReset = g_invOther = 0;
     ShadowReset();
+    SpellLightReset();
     g_loggedComp = false;
     g_loggedLayerErr = false;
     g_captureFail = 0;

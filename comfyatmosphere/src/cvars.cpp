@@ -112,6 +112,9 @@ namespace
                 kWaterSplit, kWaterSeaR, kWaterSeaG, kWaterSeaB, kWaterLakeR, kWaterLakeG, kWaterLakeB,
                 // Spell brightness at night (2026-12-25): [night] keepSpells, percent.
                 kNightKeepSpells,
+                // Spell orb lights (2026-12-26): [spellabove] light (box "Spell Light") and lightGlow, percent
+                // (slider "Spell Light Strength"; lightSurface follows at 0.75 of it).
+                kSpellLight, kSpellLightGlow,
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -298,6 +301,9 @@ namespace
         "comfyWaterLakeB",
         // Spell brightness at night (2026-12-25): [night] keepSpells, as a percentage.
         "comfyNightKeepSpells",
+        // Spell orb lights (2026-12-26): [spellabove] light (checkbox) and lightGlow (percentage slider).
+        "comfySpellLight",
+        "comfySpellLightGlow",
     };
 
     // The Debug View slider: one number for every effect's debug view, so a view is one move in the
@@ -601,6 +607,8 @@ namespace
         case kWaterLakeG:        snprintf(out, cap, "%d", static_cast<int>((s.water.lakeColour >> 8) & 0xFF)); break;
         case kWaterLakeB:        snprintf(out, cap, "%d", static_cast<int>(s.water.lakeColour & 0xFF)); break;
         case kNightKeepSpells:   snprintf(out, cap, "%.0f", s.night.keepSpells); break;   // percent already
+        case kSpellLight:        snprintf(out, cap, "%d", s.spellabove.light ? 1 : 0); break;
+        case kSpellLightGlow:    snprintf(out, cap, "%.0f", s.spellabove.lightGlow); break;   // percent already
         }
     }
 
@@ -728,6 +736,15 @@ namespace
         {
             s.night.keepSpells = Clamp(c[kNightKeepSpells].value, 0.0f, 100.0f);
             s.spellabove.enabled = s.night.keepSpells > 0.0f;
+        }
+        // Spell orb lights (2026-12-26): the "Spell Light" box and the "Spell Light Strength" slider. The
+        // slider sets the glow's strength; the light on the surfaces near the orb follows at 0.75 of it
+        // (the defaults 20 and 15).
+        if (c[kSpellLight].seen)     s.spellabove.light = c[kSpellLight].value != 0.0f;
+        if (c[kSpellLightGlow].seen)
+        {
+            s.spellabove.lightGlow = Clamp(c[kSpellLightGlow].value, 0.0f, 100.0f);
+            s.spellabove.lightSurface = s.spellabove.lightGlow * 0.75f;
         }
         if (c[kMoonlight].seen)      s.night.tint     = Clamp(c[kMoonlight].value * 0.01f, 0.0f, 1.0f);
         if (c[kDaySaturation].seen)  s.colour.day     = Clamp(c[kDaySaturation].value, 0.0f, 200.0f);
