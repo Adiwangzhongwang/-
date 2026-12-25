@@ -50,6 +50,7 @@ add_library(comfyatmos SHARED
     src/cloudshapes.cpp
     src/weather.cpp
     src/spellabove.cpp
+    src/spells.cpp
     src/spelltex.cpp
     src/spellgeo.cpp
 )

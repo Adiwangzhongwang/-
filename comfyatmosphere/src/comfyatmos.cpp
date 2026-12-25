@@ -38,6 +38,7 @@
 #include "lights.h"
 #include "lampglow.h"
 #include "spellabove.h"
+#include "spells.h"
 #include "lamps.h"
 #include "rays.h"
 #include "shadercache.h"
@@ -603,6 +604,7 @@ namespace
         if (g_inPass)
             return g_oSetVSConstF(dev, reg, data, count);   // our own passes: no fog remap, no recording
         RecordConstants(reg, data, count);
+        SpellsNoteConstants(reg + count);   // how many a held draw's state must keep
         GrassConstants(reg, data, count);   // the client's values, put back after each grass draw
         LampsConstants(reg, data, count);
         if (g_probe.active && data)
@@ -740,6 +742,31 @@ namespace
     }
     bool               g_volumePending = false; // the map is ready; the light waits for the first UI draw
 
+    // The game's additive draws held until the world ends (spells.cpp): then the sun shadows, the fog's shade
+    // and the night's darkness (LampGlowDraw) go on the world first, and the held spells over them. Not with a
+    // debug view of the shadows, the light, the fog or the lamps: those are drawn whole where they were.
+    bool g_earlyDone = false;   // the shade went on at the world's end this frame; the light waits for FireRays
+    bool EarlyPasses()
+    {
+        return g_cfg.master && g_cfg.spellsOnTop && VolumeActive() && !g_cfg.sunShadows.debug && !g_cfg.volume.debug &&
+               !(g_cfg.fog.enabled && g_cfg.fog.debug) && !g_cfg.lamps.debug;
+    }
+    // The held draws drawn now (spells.cpp), with the passes' flag up: the first flush records a state block through
+    // the device's setters, which the hooks must pass straight on.
+    void FlushSpells(IDirect3DDevice9* dev, SpellFlush why)
+    {
+        if (!SpellsPending())
+            return;
+        const bool was = g_inPass;
+        g_inPass = true;
+        SpellsFlush(dev, why);
+        g_inPass = was;
+    }
+    bool HoldsSpells(IDirect3DDevice9* dev)
+    {
+        return !g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp && EarlyPasses() && SpellsIsAdditive(dev);
+    }
+
     // The world has finished drawing: depth and the shadow map go in now, with the world's render target
     // and depth buffer still bound. The light itself waits for the rays' place before the UI (FireRays):
     // drawn here, it went through the client's Full Screen Glow, which blooms a small copy of the screen,
@@ -822,9 +849,51 @@ namespace
             ShadowNoReplay();        // so the cost report does not keep showing the last one
         }
         LampsWorldEnded();
+        g_earlyDone = false;
+        if (g_volumePending && EarlyPasses())
+        {
+            // The shade on the world (the sun shadows, the world through the fog, the night's darkness and the
+            // lamps), before the held additive draws. Over the whole target: with Full Screen Glow off the world
+            // ends at the switch to 2D, and the client may have set the UI's viewport already (see FireRays).
+            D3DVIEWPORT9 oldVp = {};
+            const bool haveVp = SUCCEEDED(dev->lpVtbl->GetViewport(dev, &oldVp));
+            IDirect3DSurface9* rt = nullptr;
+            dev->lpVtbl->GetRenderTarget(dev, 0, &rt);
+            if (rt)
+            {
+                D3DSURFACE_DESC rd = {};
+                rt->lpVtbl->GetDesc(rt, &rd);
+                const D3DVIEWPORT9 full = { 0, 0, rd.Width, rd.Height, 0.0f, 1.0f };
+                dev->lpVtbl->SetViewport(dev, &full);
+                rt->lpVtbl->Release(rt);
+            }
+            BenchSectionBegin(dev, kBenchSunShadows);
+            const bool shaded = SunShadowsDraw(dev);
+            BenchSectionEnd(dev, kBenchSunShadows, shaded);
+            BenchSectionBegin(dev, kBenchVolume);
+            const bool fogged = VolumeDrawShade(dev);
+            BenchSectionEnd(dev, kBenchVolume, fogged);
+            BenchSectionBegin(dev, kBenchLamps);
+            const bool lamps = LampGlowDraw(dev);
+            BenchSectionEnd(dev, kBenchLamps, lamps);
+            if (haveVp)
+                dev->lpVtbl->SetViewport(dev, &oldVp);
+            g_earlyDone = true;
+            static unsigned earlyLogged = 0;
+            if (earlyLogged < 3)
+            {
+                ++earlyLogged;
+                Log("spells: early passes at the world's end (%s): sun shadows %d, fog shade %d, lamps/darkness %d",
+                    why, shaded ? 1 : 0, fogged ? 1 : 0, lamps ? 1 : 0);
+            }
+        }
+        FlushSpells(dev, kSpellsAtWorldEnd);
         g_inPass = false;
         if (g_probe.active)
         {
+            char sp[400];
+            SpellsFrameText(sp, sizeof(sp));
+            Log("  %s; this frame the shade went on at the world's end: %s", sp, g_earlyDone ? "yes" : "no");
             Log("  [draw %4u] WORLD END      %s", g_probe.draws, why);
             g_probe.boundary = g_probe.draws;
         }
@@ -874,26 +943,36 @@ namespace
                 rt->lpVtbl->Release(rt);
             }
         }
-        const bool volumeRan = g_volumePending;
         if (g_volumePending)
         {
             // The light first: the rays streak what is bright on screen, and the light was part of that
             // when it was drawn with the world.
             g_volumePending = false;
-            // The shade first: it darkens surfaces, and the light in the air goes over it.
-            BenchSectionBegin(dev, kBenchSunShadows);
-            const bool shaded = SunShadowsDraw(dev);
-            // A sun shadow debug view is shown alone: fog, light and lamps drawn over it made every
-            // object a grey shape by its depth, which read as part of the view.
-            const bool shadowDebug = shaded && g_cfg.sunShadows.debug != 0;
-            BenchSectionEnd(dev, kBenchSunShadows, shaded);
-            BenchSectionBegin(dev, kBenchVolume);
-            const bool drawn = !shadowDebug && VolumeDraw(dev);
-            BenchSectionEnd(dev, kBenchVolume, drawn);
-            // The fog around lamps, which reads the same depth and camera, and draws at night too.
-            BenchSectionBegin(dev, kBenchLamps);
-            const bool lamps = !shadowDebug && LampGlowDraw(dev);
-            BenchSectionEnd(dev, kBenchLamps, lamps);
+            if (g_earlyDone)
+            {
+                // The sun shadows, the fog's shade, the night's darkness and the lamps went on at the world's
+                // end, before the held spells (spells.cpp). Only the sun's light in the fog is left.
+                BenchSectionBegin(dev, kBenchVolume);
+                const bool drawn = VolumeDrawLight(dev);
+                BenchSectionEnd(dev, kBenchVolume, drawn);
+            }
+            else
+            {
+                // The shade first: it darkens surfaces, and the light in the air goes over it.
+                BenchSectionBegin(dev, kBenchSunShadows);
+                const bool shaded = SunShadowsDraw(dev);
+                // A sun shadow debug view is shown alone: fog, light and lamps drawn over it made every
+                // object a grey shape by its depth, which read as part of the view.
+                const bool shadowDebug = shaded && g_cfg.sunShadows.debug != 0;
+                BenchSectionEnd(dev, kBenchSunShadows, shaded);
+                BenchSectionBegin(dev, kBenchVolume);
+                const bool drawn = !shadowDebug && VolumeDraw(dev);
+                BenchSectionEnd(dev, kBenchVolume, drawn);
+                // The fog around lamps, which reads the same depth and camera, and draws at night too.
+                BenchSectionBegin(dev, kBenchLamps);
+                const bool lamps = !shadowDebug && LampGlowDraw(dev);
+                BenchSectionEnd(dev, kBenchLamps, lamps);
+            }
         }
         BenchSectionBegin(dev, kBenchRays);
         const bool ran = RaysBeforeUI(dev);
@@ -908,9 +987,6 @@ namespace
         BenchSectionEnd(dev, kBenchGrade, graded);
         if (graded && g_probe.active)
             Log("  [draw %4u] SATURATION     x %.2f", g_probe.draws, GradeSaturationNow());
-        // The spell effects again, over the night's darkness and all the passes above, before the UI
-        // (spellabove.cpp). Nothing by day: the world was not darkened then.
-        SpellAboveReplay(dev, volumeRan && LampGlowNightDarkened());
         // The sun's dots last, over everything ([sun] debug, sundot.cpp).
         SunDotDraw(dev);
         if (haveVp)
@@ -1175,6 +1251,7 @@ namespace
             SunShadowsReset();
             BodyMaskReset();
             TerrainShadeReset();
+            SpellsDrop();
             GameGlowReset();
             WaterReset();
             GradeReset();
@@ -1240,6 +1317,8 @@ namespace
     HRESULT STDMETHODCALLTYPE hkSetDepthStencilSurface(IDirect3DDevice9* dev, IDirect3DSurface9* s)
     {
         CheckDevice(dev);
+        if (!g_inPass)
+            FlushSpells(dev, kSpellsTarget);
         return g_oSetDS(dev, g_inPass ? s : DepthSubstitute(dev, s));
     }
 
@@ -1324,6 +1403,7 @@ namespace
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
+        SpellsDrop();
         GameGlowReset();
         WaterReset();
         GradeReset();
@@ -1352,6 +1432,7 @@ namespace
         TimeScanTick();
         TimeApply("Present");
         CheckDevice(dev);
+        FlushSpells(dev, kSpellsOther);   // a frame whose world never ended
         StartupFrame(g_raysDone || g_raysArmed || g_worldEnded);   // the start-up measurement (2026-10-06)
         // Between captures, so the pass's own draws and state changes never show up in a probe.
         // Armed but never fired: nothing was drawn to the back buffer after the world (UI hidden, say),
@@ -1454,9 +1535,11 @@ namespace
         MistFileReady();   // the rain mist's texture asked of the loader until it is read
         SplashFileReady(); // and the rain splash's
         SpellAboveFrameBegin();
+        SpellsFrameEnd();
         g_frameDraws = 0;
         g_lastPersp  = false;
         g_worldEnded = false;
+        g_earlyDone  = false;
         g_fogTallyN  = 0;   // a frame with no world end counts again from nothing
         g_skyPhase  = true;
         g_skySunSeen = false;
@@ -1585,6 +1668,7 @@ namespace
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
+        SpellsDrop();
         GameGlowReset();
         WaterReset();
         GradeReset();
@@ -2179,6 +2263,8 @@ namespace
                 WorldEnded(dev, "render target switch");
             if (cur) cur->lpVtbl->Release(cur);
         }
+        if (!g_inPass)
+            FlushSpells(dev, kSpellsTarget);   // drawn into the target they were made for (spells.cpp)
         if (g_probe.active && !g_inPass)
             Log("  [draw %4u] SetRenderTarget %u -> %p", g_probe.draws, idx, s);
         return g_oSetRT(dev, idx, s);
@@ -2215,6 +2301,8 @@ namespace
                 WorldEnded(dev, "world copied out");
             if (cur) cur->lpVtbl->Release(cur);
         }
+        if (!g_inPass)
+            FlushSpells(dev, kSpellsOther);
         return g_oStretchRect(dev, src, sr, dst, dr, f);
     }
 
@@ -2874,9 +2962,14 @@ namespace
                 Log("  [draw %4u] RAIN CLOUDS    left out ([sky] hideRainClouds, %u triangles)", g_probe.draws, pc);
             return S_OK;
         }
-        if (!g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp &&
-            SpellAboveNoteDrawVB(dev, false, prim, 0, 0, 0, 0, pc, sv, VertsForPrims(prim, pc)))
-            return S_OK;   // spell layer: made into the layer once, over the night layer
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;   // the hold records the state through the device's setters
+            const bool held = SpellsHoldDraw(dev, prim, sv, pc);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         if (!g_hookTiming)
             return g_oDrawPrim(dev, prim, sv, pc);
         const unsigned long long t = __rdtsc();
@@ -3277,9 +3370,14 @@ namespace
             if (GrassTake(dev, grass, hr))
                 return hr;
         }
-        if (!g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp &&
-            SpellAboveNoteDrawVB(dev, true, prim, bvi, mvi, nv, si, pc, 0, 0))
-            return S_OK;   // spell layer: made into the layer once, over the night layer
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;   // the hold records the state through the device's setters
+            const bool held = SpellsHoldIdx(dev, prim, bvi, mvi, nv, si, pc);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
     }
 
@@ -3293,9 +3391,14 @@ namespace
         NoteLampDraw(dev, false, 0, VertsForPrims(prim, pc), data, stride);
         MaybeFireRays(dev);
         CountDraw(dev, "DrawPrimitiveUP", prim, pc, false, 0, VertsForPrims(prim, pc), data);
-        if (!g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp &&
-            SpellAboveNoteDrawUP(dev, prim, pc, data, stride))
-            return S_OK;   // spell layer: made into the layer once, over the night layer
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;   // the hold records the state through the device's setters
+            const bool held = SpellsHoldUP(dev, prim, pc, VertsForPrims(prim, pc), data, stride);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return g_oDrawPrimUP(dev, prim, pc, data, stride);
     }
 
@@ -3310,9 +3413,14 @@ namespace
         NoteLampDraw(dev, true, mvi, nv, data, stride);
         MaybeFireRays(dev);
         CountDraw(dev, "DrawIndexedUP", prim, pc, true, 0, nv, data);
-        if (!g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp &&
-            SpellAboveNoteDrawIdxUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride))
-            return S_OK;   // spell layer: made into the layer once, over the night layer
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;   // the hold records the state through the device's setters
+            const bool held = SpellsHoldIdxUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
     }
 
@@ -3388,6 +3496,7 @@ namespace
         if (ok)
         {
             GrassAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oSetVS, g_oSetVSConstF });
+            SpellsAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oDrawPrimUP, g_oDrawIdxPrimUP });
             TimeAttach();
         }
     }
@@ -3421,6 +3530,20 @@ namespace
 
     // A write into a buffer a held water chunk reads (water.cpp, WaterPendingUses): the held chunks are drawn first.
     // Turning the camera, the client writes the chunks coming into view into its shared water buffers.
+    // The held additive draws (spells.cpp) drawn before the client writes to a buffer one of them reads. A write with
+    // D3DLOCK_NOOVERWRITE leaves alone what the client has drawn from, by its promise.
+    template <typename Buffer> void FlushSpellsBefore(Buffer* self, DWORD flags)
+    {
+        if ((flags & (D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || g_inPass || !SpellsPending() || !SpellsPendingUses(self))
+            return;
+        IDirect3DDevice9* dev = nullptr;
+        if (SUCCEEDED(self->lpVtbl->GetDevice(self, &dev)) && dev)
+        {
+            FlushSpells(dev, kSpellsBufferWrite);
+            dev->lpVtbl->Release(dev);
+        }
+    }
+
     template <typename Buffer> void FlushWaterBefore(Buffer* self, DWORD flags)
     {
         if ((flags & D3DLOCK_READONLY) || g_inPass || !WaterPending() || !WaterPendingUses(self))
@@ -3438,6 +3561,7 @@ namespace
     HRESULT STDMETHODCALLTYPE hkLockVB(IDirect3DVertexBuffer9* self, UINT offset, UINT size, void** data, DWORD flags)
     {
         FlushWaterBefore(self, flags);
+        FlushSpellsBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
         const unsigned long long t = BenchTiming() ? __rdtsc() : 0;
@@ -3450,6 +3574,7 @@ namespace
     HRESULT STDMETHODCALLTYPE hkLockIB(IDirect3DIndexBuffer9* self, UINT offset, UINT size, void** data, DWORD flags)
     {
         FlushWaterBefore(self, flags);
+        FlushSpellsBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
         const unsigned long long t = BenchTiming() ? __rdtsc() : 0;
