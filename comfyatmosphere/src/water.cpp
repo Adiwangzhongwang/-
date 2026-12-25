@@ -300,10 +300,11 @@ float4 gLh   : register(c222);     // the nearest lighthouse's lamp, camera-rela
 float4 gRain : register(c223);     // the rain: how hard it rains, 0..1 (from the game's own rain draws); Rain on Water;
                                    // zw the nearest lighthouse's beam's way across the ground, as long as the beam
                                    // (yards), 10000 longer with a second beam
-// DIAGNOSTIC ([water] probeMask, measuring only; 0 in normal use): each float skips one part of the shader.
-float4 gTest0 : register(c114);    // x the foam round objects, y the bed's slope, z the foam field (foamAA), w the whitecaps
-float4 gTest1 : register(c115);    // x the wake, y the rain's rings, z the ripples, w the soft noise
-float4 gTest2 : register(c116);    // x the drawn shore foam, y the parting's particles, z the waves' normal, w the colour
+// DIAGNOSTIC ([water] probeMask, measuring only; 0 in normal use): a value over 0.5 skips one part of the shader.
+// Only these parts: any more conditions and ps_3_0 runs out of temp registers and the shader will not compile.
+float4 gTest0 : register(c114);    // x the foam round objects, z the foam field (foamAA)
+float4 gTest1 : register(c115);    // x the wake, y the rain's rings, w the soft noise
+float4 gTest2 : register(c116);    // z the waves' normal, w the colour and reflection
 
 // The camera-relative point the depth under the water shows at a place on the screen: the bed, or what
 // stands on it.
@@ -805,7 +806,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     // half yard, where it is; each stays there, grows over the first fifth of its life and then shrinks and fades out, so a body moving
     // leaves a trail of them and one standing still parts nothing. In the swash too: there the feet are over the
     // flat water and no wake trail starts. A following disc and a channel along the wake's path came first.
-    const int parts = gTest2.y < 0.5 ? 8 : 0;
+    const int parts = 8;
     [loop] for (int pi = 0; pi < parts; ++pi)
     {
         float4 pp = gPart[pi];
@@ -850,7 +851,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     // triangle read its own tilt and the foam's reach jumped at its edges. A cell of the ground is 4.2 yards, four
     // triangles to its middle point: 2 yards either side spans one. 8 pixels at least, an eighth of the screen at most.
     float2 grad = farGrad;
-    [branch] if (!farSlice && gTest0.y < 0.5)
+    [branch] if (!farSlice)
     {
         float2 o8  = gScr.xy * clamp(2.0 / max(ypp, 1e-4), 8.0, 0.125 / gScr.y);
         float3 b0  = BedAt(uv);
@@ -940,7 +941,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     // far from the camera across the water the furthest reaches (2026-10-11, the frame rate): a pixel past that has
     // no ring near it and skips the loop. Most of the water on the screen lies past it.
     const float ringN = fmod(gReach.w, 32.0), ringFar = floor(gReach.w / 32.0);
-    const int   rings = dot(rel.xy, rel.xy) < ringFar * ringFar && gTest1.z < 0.5 ? (int)(ringN + 0.5) : 0;
+    const int   rings = dot(rel.xy, rel.xy) < ringFar * ringFar ? (int)(ringN + 0.5) : 0;
     [loop] for (int i = 0; i < rings; ++i)
     {
         float4 g   = gRing[i];
@@ -1119,7 +1120,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     const float foamN = f0;
     float  ageS = 0.0, drawnS = 0.0;
     float  dbgObj = 0.0;   // Debug View 32: the foam round objects (2026-10-11)
-    if (gFD.x > 0.5 && gTest2.x < 0.5)
+    if (gFD.x > 0.5)
     {
         ageS = ageS0;
         // At the edge nearly all foam, a sheet with a few holes; further out the cut rises and the holes open,
@@ -1164,7 +1165,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     float capsD = 0.0;
     float2 A3    = rel.xy + gCam.xy;
     float2 alongW = float2(dot(A3, float2(0.7071, 0.7071)) * 0.45, dot(A3, float2(-0.7071, 0.7071)));
-    [branch] if (gFD.w > 0.0 && gTest0.w < 0.5)
+    [branch] if (gFD.w > 0.0)
     {
         float  crestO = smoothstep(0.62, 0.92, Swell(A3, gScr.z, gWave.x));
         float  windy  = smoothstep(0.35, 0.75, ValueNoise(A3 * 0.025 + float2(t * 0.02, t * 0.015)));
@@ -4284,6 +4285,8 @@ void WaterFlush(IDirect3DDevice9* dev)
     d->SetPixelShader(dev, (g_cfg.water.debugSkip & 16) && g_psFlat ? g_psFlat : g_ps);
     {
         // DIAGNOSTIC ([water] probeMask): the shader's parts to skip, as gTest0..2 (c114 to c116).
+        // Bits: 1 object foam, 4 foam field (foamAA), 16 wake, 32 rain rings, 128 soft noise, 1024 wave normal,
+        // 2048 colour and reflection. The other bits are ignored (see the note by gTest0).
         const int pm = g_cfg.water.probeMask;
         const float t0[4] = { (pm & 1) ? 1.0f : 0.0f, (pm & 2) ? 1.0f : 0.0f, (pm & 4) ? 1.0f : 0.0f, (pm & 8) ? 1.0f : 0.0f };
         const float t1[4] = { (pm & 16) ? 1.0f : 0.0f, (pm & 32) ? 1.0f : 0.0f, (pm & 64) ? 1.0f : 0.0f, (pm & 128) ? 1.0f : 0.0f };
