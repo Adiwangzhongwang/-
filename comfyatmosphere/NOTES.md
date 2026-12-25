@@ -4321,3 +4321,33 @@ to Booty Bay. Three causes, found in this order.
 
 Tried on the way and left out: Leaves off, Shadow Softness 2 and `modelGap` 0.6 changed nothing. Not measured yet: the
 frame time while a ship sails near, and whether the hull, now a model while it moves, takes the foam round objects.
+
+**The fountain blinked again: the client's fixed-function water (2026-12-26, the owner).** The owner: the fountain
+in Stormwind's trade district still flashed white and dark frame by frame, and the night before the probe had shown
+why the fifth test's fix did nothing here. In the test client the fountain's water is not the shader water of that
+test: `kCityWater` never fired (`water: 0 draws`, `the depth copy failed`), and no `a building's liquid` line was
+ever logged. The water is drawn fixed-function: vertex format 0x152, 200 triangles a chunk (396 to 400 vertices),
+no pixel shader, blended src alpha / one minus src alpha, depth writes off, texture 4689A168 64x64 whose average
+colour is yellow (1.00 0.99 0.50: the blue is the vertices' diffuse colour). `WaterTextureIsWater` rejects it (red
+over blue is lava, in its rule) and `WaterKind` returned at "no pixel shader" before it was asked.
+
+The probe of 4fb2d7f (one frame at the fountain, 3415 draws): 228 additive draws held and drawn once at the world's
+end (draw 3415). The client draws 30 water chunks (texture 4689A168) and, between them, the fountain's additive
+draws (the spray: fixed-function 0x152 dst ONE, fvf 0x142 particles, and the 96-primitive ribbon) plus the lamps'
+glows. Held to the world's end they were drawn over the water (basin mean 58.5); on the frames whose write to a
+dynamic buffer flushed the held list early, before the water chunks, they were drawn under the water (38.5). That is
+the blink.
+
+Now `WaterKind` has a fourth kind, `kClientWater`: a fixed-function draw (no pixel shader), vertex format 0x152, 64
+vertices or more, blended with a destination that is not ONE (so the lamps' additive glows of the same format, dst
+ONE, are still held as spells), depth writes off. The texture's colour is not asked (the water's is yellow). The
+client keeps drawing this water: our pass's shaders are for the client's shader water. But before it
+`FlushSpells(dev, kSpellsWater)` draws the held draws, in the client's order, under the water, so the spray is
+under it on every frame as it was before the hold, and a held draw made after the water still waits for the world's
+end. Measured in the game (commit c1d056b): 80 samples over 1.6 s of the basin's mean brightness 38.5 to 39.3
+(before: 38.5 to 59.1, dropping on one frame in four to ten); the probe frame: 207 held, 181 drawn before a water
+draw in 8 flushes, 26 at the world's end; the 30 s line at the fountain 131.8 fps against 132.2 before, our CPU
+0.22 ms to hold and 0.53 ms to draw a frame. At the fountain the held draws are now drawn early and shaded again,
+the old order's look, as in the fifth test; away from water they wait for the world's end as before. The probe
+lines of 4fb2d7f (the blended draws over the world, the held draws and each flush with their draw numbers) stay,
+only while a probe runs. `TextureColour` also reads the 16-bit formats with alpha (A4R4G4B4, A1R5G5B5, X1R5G5B5).
