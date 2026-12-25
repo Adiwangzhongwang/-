@@ -5282,6 +5282,21 @@ namespace
                 rgb[ch] = Unpack565(c, ch);
             break;
         }
+        // The 16-bit formats with alpha, for the client's fixed-function water (2026-12-26).
+        case D3DFMT_A4R4G4B4:
+        {
+            uint16_t c;
+            memcpy(&c, p, 2);
+            rgb[0] = ((c >> 8) & 15) / 15.0f; rgb[1] = ((c >> 4) & 15) / 15.0f; rgb[2] = (c & 15) / 15.0f;
+            break;
+        }
+        case D3DFMT_A1R5G5B5: case D3DFMT_X1R5G5B5:
+        {
+            uint16_t c;
+            memcpy(&c, p, 2);
+            rgb[0] = ((c >> 10) & 31) / 31.0f; rgb[1] = ((c >> 5) & 31) / 31.0f; rgb[2] = (c & 31) / 31.0f;
+            break;
+        }
         default:
             ok = false;
         }

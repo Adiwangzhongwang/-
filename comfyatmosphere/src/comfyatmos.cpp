@@ -3089,7 +3089,15 @@ namespace
     // kCityWater (2026-10-03): water in a building, Stormwind's canals: vertex format 0x152, grids of 192 to 288
     // vertices, through another pixel shader, blended, depth writes off. The same draws carry a building's
     // lava and slime, so its texture has to look like water.
-    enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater };
+    // kClientWater (2026-12-26): the client's water drawn with the fixed-function pipeline (no pixel shader), as
+    // the test client draws Stormwind's fountain basins and canals: vertex format 0x152, a grid of 64 vertices or
+    // more, blended, depth writes off, a water-coloured texture (texture 46B4D600, 64x64, 200 triangles a draw).
+    // Our pass is not made for it (its shaders go with the client's shader water), so the client keeps drawing it;
+    // but held additive draws made before it are drawn before it, as the client drew them, so the fountain's
+    // spray stays under the water on every frame instead of waiting for the world's end above it.
+    enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater, kClientWater };
+
+    bool g_ffWaterLogged = false;
 
     LiquidKind WaterKind(IDirect3DDevice9* dev, UINT nv)
     {
@@ -3104,11 +3112,24 @@ namespace
             return kNotLiquid;
         IDirect3DPixelShader9* ps = nullptr;
         dev->lpVtbl->GetPixelShader(dev, &ps);
-        if (!ps)
-            return kNotLiquid;
-        ps->lpVtbl->Release(ps);
+        if (ps)
+            ps->lpVtbl->Release(ps);
         DWORD fvf = 0;
         dev->lpVtbl->GetFVF(dev, &fvf);
+        if (!ps)
+        {
+            if (fvf == 0x152 && nv >= 64 && WaterTextureIsWater(dev))
+            {
+                if (!g_ffWaterLogged)
+                {
+                    g_ffWaterLogged = true;
+                    Log("water: the client's own water, drawn fixed-function (no pixel shader, vertex format 0x152, "
+                        "%u vertices): the client keeps it, held draws go under it", nv);
+                }
+                return kClientWater;
+            }
+            return kNotLiquid;
+        }
         if (fvf == 0x212 && nv == 81)
         {
             if (g_waterPs.size() < 16 && g_waterPs.insert(ps).second)
@@ -3360,9 +3381,11 @@ namespace
         }
         const LiquidKind liquid = WaterKind(dev, nv);
         const bool isWater = liquid == kWater || liquid == kCityWater;
+        if (liquid == kClientWater)
+            FlushSpells(dev, kSpellsWater);   // held draws made before the client's water go under it, as it drew them
         if (!g_inPass && !g_skyPhase && !g_worldEnded && (isWater || WaterProbing()))
             WaterProbeTexture(dev, "Indexed", nv, pc, g_frameDraws, isWater);
-        if (liquid != kNotLiquid)
+        if (liquid == kLiquidOther || isWater)
         {
             const WaterChunk chunk = { prim, bvi, mvi, nv, si, pc, &g_world, &g_viewAll, &g_projAll,
                                        liquid == kCityWater };
