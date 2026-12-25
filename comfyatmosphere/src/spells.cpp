@@ -623,25 +623,46 @@ void SpellsFrameEnd()
 {
     g_last = g_now;
     g_now = Counts();
-    // Every 30 s a line, so a test log shows the hold ran in the world, not only at start-up.
-    static double   nextLog = 0.0;
-    static unsigned withHeld = 0, held = 0, copied = 0, atEnd = 0, early = 0;
+    // Every 30 s a line: the frame rate and the frames over 25 ms beside the hold's counts and its CPU, so a test
+    // log shows where frames drop (a fountain's spray, a swimmer's wake) and how much of it is ours.
+    static double   nextLog = 0.0, lastFrame = 0.0;
+    static unsigned withHeld = 0, held = 0, copied = 0, atEnd = 0, early = 0, maxHeld = 0;
+    static unsigned frames = 0, slow = 0;
+    static double   sumMs = 0.0, worstMs = 0.0, sumHold = 0.0, maxHold = 0.0, sumDraw = 0.0, maxDraw = 0.0;
+    const double now = Now();
+    const double frameMs = lastFrame > 0.0 ? (now - lastFrame) * 1000.0 : 0.0;
+    lastFrame = now;
+    if (frameMs > 0.0 && frameMs < 1000.0)   // 1 s or more: a load or an alt-tab, not a frame
+    {
+        ++frames;
+        sumMs += frameMs;
+        if (frameMs > worstMs) worstMs = frameMs;
+        if (frameMs > 25.0) ++slow;
+    }
     if (g_last.held || g_last.drawn[kSpellsAtWorldEnd] || g_last.drawn[kSpellsBufferWrite] ||
         g_last.drawn[kSpellsTarget] || g_last.drawn[kSpellsOther])
         ++withHeld;
+    if (g_last.held > maxHeld) maxHeld = g_last.held;
     held += g_last.held;
     copied += g_last.copied;
     atEnd += g_last.drawn[kSpellsAtWorldEnd];
     early += g_last.drawn[kSpellsBufferWrite] + g_last.drawn[kSpellsTarget] + g_last.drawn[kSpellsOther];
-    const double now = Now();
+    sumHold += g_last.holdMs;
+    sumDraw += g_last.drawMs;
+    if (g_last.holdMs > maxHold) maxHold = g_last.holdMs;
+    if (g_last.drawMs > maxDraw) maxDraw = g_last.drawMs;
     if (nextLog == 0.0)
         nextLog = now + 30.0;
     if (now >= nextLog)
     {
         nextLog = now + 30.0;
-        if (withHeld)
-            Log("spells: 30 s: %u frames with held draws, %u held (%u with vertices and indices copied), %u drawn at "
-                "the world's end, %u drawn early", withHeld, held, copied, atEnd, early);
-        withHeld = held = copied = atEnd = early = 0;
+        if (withHeld || slow)
+            Log("spells: 30 s: %u frames, %.1f fps on average, %u over 25 ms (the worst %.0f ms); %u with held draws "
+                "(at most %u a frame), %u held (%u with vertices and indices copied), %u drawn at the world's end, "
+                "%u drawn early; our CPU a frame %.2f ms to hold (at most %.2f), %.2f ms to draw (at most %.2f)",
+                frames, sumMs > 0.0 ? 1000.0 * frames / sumMs : 0.0, slow, worstMs, withHeld, maxHeld, held, copied,
+                atEnd, early, frames ? sumHold / frames : 0.0, maxHold, frames ? sumDraw / frames : 0.0, maxDraw);
+        withHeld = held = copied = atEnd = early = maxHeld = frames = slow = 0;
+        sumMs = worstMs = sumHold = maxHold = sumDraw = maxDraw = 0.0;
     }
 }
