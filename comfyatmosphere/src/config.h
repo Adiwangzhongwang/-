@@ -644,8 +644,8 @@ struct WaterSettings
                                  // through a shader of one colour (2026-10-11), 32 the sand part without its
                                  // classifying draw
     int   probeMask = 0;         // DIAGNOSTIC (2026-12-26, measuring only; 0 in normal use): bits skip parts of the
-                                 // water shader: 1 object foam, 16 wake, 32 rain rings, 128 soft noise, 1024 wave
-                                 // normal, 2048 colour (see gTest1..2 in water.cpp)
+                                 // water shader: 1 object foam, 16 wake, 32 rain rings, 64 ripple rings, 128 soft
+                                 // noise, 256 foam parts, 1024 wave normal, 2048 colour (see gTest1..2 in water.cpp)
 };
 
 // Lighthouses at night (beacon.cpp, 2026-10-05): a beacon in the lamp room and two turning beams.
