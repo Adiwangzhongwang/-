@@ -9,7 +9,9 @@ name: build-worldserver
 #      force 勾上则忽略“已构建/已有失败 issue”的记录强制重编。
 #
 # 成功：上传 artifact（保留 30 天）并创建 GitHub Release，标签 ws-<上游 commit 前 12 位>，
-#       附件是 worldserver.exe，说明里写上 md5 与上游 commit。
+#       附件是 worldserver.exe，说明里写上 md5 与上游 commit；同时在固定 issue
+#       「worldserver 构建成功通知」下发评论并 @仓库所有者，触发 GitHub 提及邮件提醒
+#       （真正编译成功才发；定时检查后因上游未变化而跳过的不发，避免每 6 小时刷屏）。
 # 失败：自动开一个标题为 "auto-build failed: <短 sha>" 的 issue（同一个 sha 不重复开），
 #       修好补丁后手动 Run workflow 勾 force 重试；成功后会关闭旧的失败 issue。
 #
@@ -311,6 +313,35 @@ jobs:
               gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "新的上游版本已成功构建，关闭旧失败记录。" || true
             fi
           done
+
+      - name: Notify success (issue mention -> GitHub email)
+        if: success() && steps.upstream.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+          SHORT: ${{ steps.upstream.outputs.short }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          title="worldserver 构建成功通知"
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all \
+            --search "\"$title\" in:title" --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -1 || true)
+          release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          # GitHub Release 附件下载固定格式：/releases/download/<tag>/<asset>
+          exe_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/worldserver-$SHORT.exe"
+          body=$(printf '@Adiwangzhongwang ✅ worldserver.exe 自动构建成功\n\n- 上游 Karrz1/ForeverCore forever-bots：%s\n- Release 页面：%s\n- exe 直链：%s\n- 构建运行：%s/%s/actions/runs/%s\n' \
+            "$SHA" "$release_url" "$exe_url" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          if [ -z "$num" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --assignee Adiwangzhongwang \
+              --body "$body"$'\n\n（此 issue 用于汇总每次成功构建的通知，请勿手动关闭；关闭后下次成功会新建。）'
+          else
+            gh issue reopen "$num" --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+            # 确保所有者始终是指派人，指派变更本身也会触发一封 GitHub 通知邮件
+            gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee Adiwangzhongwang >/dev/null 2>&1 || true
+          fi
 
       - name: Report failure as an issue
         if: failure() && steps.upstream.outputs.skip != 'true'
