@@ -3777,20 +3777,27 @@ The flicker is the dynamic buffers: the client draws Consecration's decal from a
 that buffer later in the frame. Before such a write the held draws were drawn at once (the lock hooks), so on the
 frames whose write came before the world's end the decal went in before the shade and came out dim, on the others
 after it and bright. Now a held draw that reads a dynamic vertex or index buffer (D3DUSAGE_DYNAMIC) has its vertices
-and indices copied at the hold (CopyBufferDraw: Lock READONLY, indices less minIndex) and is drawn back as an UP
+and indices copied at the hold (PrepareBufferDraw: Lock READONLY, indices less minIndex) and is drawn back as an UP
 draw, so it never reads the client's buffer again and always waits for the world's end. A draw from static buffers
 only (most glows and models) keeps reading them: those are not rewritten in the frame, and a lock on them can cost
 a wait for the GPU. A draw with more than one stream, or whose lock fails, also keeps reading its buffers and is
 drawn before any write to them, as before.
 
-The log now tells whether it worked and what it costs: `spells: first early flush` (a flush before the world's end),
-and every 30 s a line with the frame rate, the frames over 25 ms, the hold's counts and its CPU a frame:
-`spells: 30 s: N frames, F fps on average, S over 25 ms (the worst W ms); H with held draws (at most M a frame),
-T held (C with vertices and indices copied), X drawn at the world's end, Y drawn early; our CPU a frame A ms to
-hold (at most B), D ms to draw (at most E)`. The owner's first test also dropped frames at the fountain and while
-swimming, where the client draws many additive particles from its dynamic buffers: each write to such a buffer drew
-the held list early, a state block captured and applied for each. With the copies those writes draw nothing early
-any more; the 30 s line will show whether the drops are gone and how much of the rest is the hold's own CPU.
+**The UP stride (second test, commit c724568).** The first copy build drew every copied indexed draw with stride 0
+(`Held::stride` was set only for the non-indexed copy), so DrawIndexedPrimitiveUP read every vertex at one address
+and every copied spell vanished: Consecration, the classes' effects, the login screen's two braziers. `h.stride` is
+now set for both, and the copies are only prepared once per draw (the stream and index buffer looked up once, not
+twice as in that build).
+
+**Frame drops at the fountain and while swimming (second test).** The busy Stormwind square: 253 held draws a frame
+on average, 512 at most (the list's cap, `kMaxHeld`), 74 fps, our CPU 4.66 ms a frame to hold and 0.95 ms to draw
+back; the quiet frames held 20 to 60 draws at 120 to 140 fps. The 30 s line now gives the frame rate, the frames
+over 25 ms, the held and not-held counts, and our CPU split into hold, copy and draw (average and most), to show how
+much of a drop is the hold's own cost and whether the copy is the expensive part of it.
+
+The 30 s line: `spells: 30 s: N frames, F fps on average, S over 25 ms (the worst W ms); H with held draws (at most
+M a frame), T held (U not held), C with vertices and indices copied, X drawn at the world's end, Y drawn early; our
+CPU a frame A ms to hold (at most B; copying P, at most Q), D ms to draw (at most E)`.
 
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
