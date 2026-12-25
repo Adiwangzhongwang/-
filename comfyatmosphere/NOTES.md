@@ -3767,6 +3767,26 @@ are drawn whole before the UI again, and spells in caves and shade are darkened 
 start from 7a6dc5f and a burst of shots at the fountain with Debug View 0: a probe logs one frame, and the blink is
 not in every frame.
 
+**In this fork (2026-12-25): the spells held again, with the dynamic buffers copied.** `spells.cpp` comes back as
+the author left it at 7a6dc5f, and the night's darkness (LampGlowDraw, with the sun shadows and the fog's shade) is
+drawn at the world's end before the held draws, so a spell is not darkened at night or in shade. First test in game
+(commit fab0489): every spell came out bright at night, and the night brightness slider did nothing to them; only
+Consecration's ground texture still flickered.
+
+The flicker is the dynamic buffers: the client draws Consecration's decal from a dynamic vertex buffer and rewrites
+that buffer later in the frame. Before such a write the held draws were drawn at once (the lock hooks), so on the
+frames whose write came before the world's end the decal went in before the shade and came out dim, on the others
+after it and bright. Now a held draw that reads a dynamic vertex or index buffer (D3DUSAGE_DYNAMIC) has its vertices
+and indices copied at the hold (CopyBufferDraw: Lock READONLY, indices less minIndex) and is drawn back as an UP
+draw, so it never reads the client's buffer again and always waits for the world's end. A draw from static buffers
+only (most glows and models) keeps reading them: those are not rewritten in the frame, and a lock on them can cost
+a wait for the GPU. A draw with more than one stream, or whose lock fails, also keeps reading its buffers and is
+drawn before any write to them, as before.
+
+The log now tells whether it worked: `spells: first early flush` (a flush before the world's end), and every 30 s
+`spells: 30 s: N frames with held draws, M held (K with vertices and indices copied), X drawn at the world's end,
+Y drawn early`.
+
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
 "The full screen glow is quite bright." With Full Screen Glow on, the client draws three passes after the world
