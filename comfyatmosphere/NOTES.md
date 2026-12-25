@@ -3817,6 +3817,16 @@ draw's buffer is checked against a list of the buffers the reference draws read 
 and the 30 s line adds the bytes copied (`%llu KB, at most %llu KB a draw`) and a one-time `spells: first copied
 draw:` line with the vertex count, the client's count and the bytes.
 
+**Back to the author's way, no copies (fourth test).** The owner: no frame cost at all, raids would stutter; the
+author's scheme (the first spellontop build, 96ea874) does not drop frames when a spell is cast. So the copies and
+the slot pool are gone: `spells.cpp` is the first build again, with one change kept (the list of buffers the held
+draws read, `g_bufRefs`, so a lock checks the list and not every held draw) and the 30 s line (now without the copy
+fields, with the frames that drew held draws early). A held draw reads the client's buffers when it is drawn back
+and is drawn early before a write to one of them: Consecration's decal will flicker again on the frames whose
+write comes before the world's end, and a write while many draws are held draws them all there; that is the
+author's trade, taken for the frame cost. The CPU a held draw: one state block capture and five buffer lookups to
+hold (the author's 2.5 microseconds), one Apply and one call to draw back (7.4).
+
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
 "The full screen glow is quite bright." With Full Screen Glow on, the client draws three passes after the world
