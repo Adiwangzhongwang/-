@@ -3850,6 +3850,22 @@ or a building's water, the player 0.15 to 3 yards under its surface), with a `fr
 Its `framelog:` lines give the water's CPU and GPU time (`the water on the GPU a frame: X ms for its copies and the
 wet sand, Y ms from its first chunk to the world's end`), which is what the next step needs.
 
+**Swimming, measured (fifth test).** The fountain's flush ran: `spells: 30 s` lines show every early draw of the
+fountain's frames `before a water draw` (2024, 4011 and 5801 of them in three windows) and none other, so a held
+draw made before the water stays under it on every frame. Swimming, two 12 s frame logs in Stormwind's canals
+(109.5 and 134.3 fps, slowest 1% 11.5 and 12.2 ms, worst 13.9 and 21.2 ms, no frame over 25 ms): the GPU's whole
+frame 7.13 and 8.81 ms, our GPU 1.70 and 1.71 ms (sun shadows 1.10 and 1.20, shadow maps 0.14 and 0.13, the rest
+under 0.3), the water on the GPU 1.07 and 0.99 ms for its copies and the wet sand and 2.94 and 4.78 ms from its
+first chunk to the world's end with the client's own draws in that span. The water's CPU 0.06 ms. So the water
+is the largest cost while swimming, and the two numbers do not say which part of it: the span holds the client's
+draws among ours. The frame log now splits our water's GPU time into the depth copy, the screen copies, the wet
+sand pass, the classifying and sand passes, the surface and the bodies (`framelog: the water's own GPU a frame:`),
+with the same timestamps as the rest (a section begun twice in a frame is timed once: the water's passes run
+again at a later batch of chunks). And the camera under the water's surface now skips our water altogether: the
+shader clips every pixel there and the game's own water is left to be drawn (`WaterHidesGame`), so `WaterBeforeDraw`
+makes none of its copies and `WaterAfterDraw` queues no chunk (a building's water is still noted, for the player's
+place and the ripples). The next log says where to cut.
+
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
 "The full screen glow is quite bright." With Full Screen Glow on, the client draws three passes after the world

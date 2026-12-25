@@ -2069,7 +2069,9 @@ float4 main(float2 vpos : VPOS) : COLOR
             g_sceneFmt = d.Format;
             Log("water: screen copy %p made, %ux%u, format %u", g_scene, d.Width, d.Height, static_cast<unsigned>(d.Format));
         }
+        BenchSectionBegin(dev, kBenchWaterScene);
         const HRESULT hr = dev->lpVtbl->StretchRect(dev, rt, nullptr, g_sceneSurf, nullptr, D3DTEXF_NONE);
+        BenchSectionEnd(dev, kBenchWaterScene, true);
         rt->lpVtbl->Release(rt);
         if (FAILED(hr))
         {
@@ -2123,10 +2125,12 @@ float4 main(float2 vpos : VPOS) : COLOR
         }
         // DXVK refuses a depth StretchRect inside a scene.
         auto* v = dev->lpVtbl;
+        BenchSectionBegin(dev, kBenchWaterUnder);
         const bool inScene = SUCCEEDED(v->EndScene(dev));
         const HRESULT hr = v->StretchRect(dev, cur, nullptr, g_underSurf, nullptr, D3DTEXF_NONE);
         if (inScene)
             v->BeginScene(dev);
+        BenchSectionEnd(dev, kBenchWaterUnder, true);
         cur->lpVtbl->Release(cur);
         if (FAILED(hr))
         {
@@ -3415,6 +3419,7 @@ namespace
             d->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
         const float quad[4][3] = { { -1.0f, -1.0f, 0.0f }, { -1.0f, 1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f, 0.0f } };
         // First the sand, multiplied (scene x out); then the foam, blended over it.
+        BenchSectionBegin(dev, kBenchWaterWet);
         d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ZERO);
         d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
         d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
@@ -3423,6 +3428,7 @@ namespace
         d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
         d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
+        BenchSectionEnd(dev, kBenchWaterWet, true);
         if (g_probeOn)
             WetProbe(dev, quad);
         g_wetSb->lpVtbl->Apply(g_wetSb);
@@ -3604,7 +3610,9 @@ namespace
 
 void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c)
 {
-    if (g_copied || !WaterWanted())
+    // The camera under the water's surface: our pass draws nothing (the shader clips at the plane) and the game's
+    // own water is left to be drawn (WaterHidesGame), so its copies and the wet sand are not made at all.
+    if (g_copied || !WaterWanted() || WaterCameraUnder())
         return;
     g_copied = true;
     if (!c.city)
@@ -4089,6 +4097,9 @@ void WaterAfterDraw(IDirect3DDevice9* dev, const WaterChunk& c, WaterDrawFn draw
         return;
     if (c.city)
         NoteCityWater(c);
+    // Under the water's surface nothing is queued: our pass would clip every pixel (WaterCameraUnder, above).
+    if (WaterCameraUnder())
+        return;
 
     auto* d = dev->lpVtbl;
     PendingChunk p;
@@ -4348,6 +4359,7 @@ void WaterFlush(IDirect3DDevice9* dev)
     };
     if (!(g_cfg.water.debugSkip & 1))
     {
+        BenchSectionBegin(dev, kBenchWaterSand);
         if (classify)
         {
             d->GetRenderState(dev, D3DRS_STENCILPASS, &oldPass);
@@ -4372,6 +4384,7 @@ void WaterFlush(IDirect3DDevice9* dev)
             d->SetRenderState(dev, D3DRS_STENCILREF, 0);
             d->SetRenderState(dev, D3DRS_STENCILMASK, bit);
         }
+        BenchSectionEnd(dev, kBenchWaterSand, true);
     }
     SetChunkReg(dev, kPsReg + 90, g_c210, kAllWet);
 
@@ -4390,6 +4403,8 @@ void WaterFlush(IDirect3DDevice9* dev)
         SetChunkReg(dev, kPsReg + 47, g_c167, mode);
         // The water part.
         if (!(g_cfg.water.debugSkip & 2))
+        {
+            BenchSectionBegin(dev, kBenchWaterSurface);
             for (const PendingChunk& p : g_pending)
             {
                 const float sw2[4] = { g_psc[192], g_psc[193], g_psc[194], p.c.city ? 1.0f : 0.0f };
@@ -4397,11 +4412,14 @@ void WaterFlush(IDirect3DDevice9* dev)
                 bind(p, true);
                 drawGame(p);
             }
+            BenchSectionEnd(dev, kBenchWaterSurface, true);
+        }
         // Once more on the bodies (the stencil's mark, bodymask.cpp), the water over a character's legs: skipped,
         // the game's own pale water showed there, and the legs under the water looked like a ghost (2026-10-02).
         // The depth test keeps it off what stands above the surface.
         if (skipBodies && !(g_cfg.water.debugSkip & 4))
         {
+            BenchSectionBegin(dev, kBenchWaterBody);
             d->SetRenderState(dev, D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL);   // marked: a body or a model
             // Without depth writes (2026-10-06): with them, and the shader's clip(), the stencil was tested after the
             // shader ran, so the whole shader ran on every pixel of the chunk, about 3 ms a frame at the harbour.
@@ -4430,6 +4448,7 @@ void WaterFlush(IDirect3DDevice9* dev)
                 }
                 d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldCw);
             }
+            BenchSectionEnd(dev, kBenchWaterBody, true);
         }
     }
 
