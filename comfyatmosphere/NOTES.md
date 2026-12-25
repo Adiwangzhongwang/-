@@ -3796,8 +3796,26 @@ over 25 ms, the held and not-held counts, and our CPU split into hold, copy and 
 much of a drop is the hold's own cost and whether the copy is the expensive part of it.
 
 The 30 s line: `spells: 30 s: N frames, F fps on average, S over 25 ms (the worst W ms); H with held draws (at most
-M a frame), T held (U not held), C with vertices and indices copied, X drawn at the world's end, Y drawn early; our
-CPU a frame A ms to hold (at most B; copying P, at most Q), D ms to draw (at most E)`.
+M a frame), T held (U not held), C with vertices and indices copied (B KB, at most K KB a draw), X drawn at the
+world's end, Y drawn early; our CPU a frame A ms to hold (at most B; copying P, at most Q), D ms to draw (at most E)`.
+
+**Frame drops while casting, swimming and in empty places (third test, commit c6a7732).** The owner: the spells are
+back and the fountain no longer flickers, but a spell cast drops the frame rate, swimming drops it, and sometimes
+even an empty place does. The 30 s lines of that run: in the busiest window 96.8 fps on average with 71 frames over
+25 ms, 94 held draws a frame (62 copied), our CPU 3.67 ms a frame to hold, 3.53 ms of it copying; in a quiet window
+142 fps, 21 held draws a frame, 0.81 ms to hold, 0.77 ms copying. So the state block capture is cheap (about 1.5
+microseconds a draw); the copy is the cost, 57 to 70 microseconds a copied draw, and up to 15.9 ms in one frame.
+The vertices are read out of the client's mapped dynamic buffers, which the driver makes for the GPU to read and
+the CPU reads slowly, so the bytes copied are what costs. Two things made it far more bytes than needed: each held
+draw's vectors were made and freed every frame (an allocation per draw), and an indexed draw copied the client's
+whole min vertex index count, which can cover far more of the buffer than the indices reach.
+
+Now (2026-12-25, third test): the held slots are kept from frame to frame and only cleared (the copies keep their
+room: no allocation once a size has been seen); an indexed draw's indices are read first and the vertices copied
+only for the range its indices really reach, the indices rebased to 0 (min vertex index 0); a write to a held
+draw's buffer is checked against a list of the buffers the reference draws read (`g_bufRefs`), not every held draw;
+and the 30 s line adds the bytes copied (`%llu KB, at most %llu KB a draw`) and a one-time `spells: first copied
+draw:` line with the vertex count, the client's count and the bytes.
 
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
