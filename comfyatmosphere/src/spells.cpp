@@ -13,10 +13,14 @@
 // reads (Record), and captured again for each draw: a D3DSBT_ALL block, made and applied for each, cost 26 and 18
 // microseconds a draw, 3.6 ms for Stormwind's 83 (2026-10-12). The blocks are kept and reused; they hold references to
 // the client's buffers and textures, and a D3DPOOL_DEFAULT object still referenced fails a Reset, so a Reset lets
-// them all go (SpellsDrop). A draw from the client's memory (UP) is copied. A draw from a vertex or index buffer reads the buffer when it is
-// drawn, so before the client writes to one of those buffers every held draw is drawn (the lock hooks), except for a
-// write with D3DLOCK_NOOVERWRITE, by which the client promises to leave alone what it has drawn from. A change of
-// render target or depth buffer draws them first too. Drawn early, a spell is shaded again, as before.
+// them all go (SpellsDrop). A draw from the client's memory (UP) is copied. A draw from a dynamic vertex or index
+// buffer has its vertices and indices copied out of the buffers at the hold (CopyBufferDraw) and is drawn back as
+// an UP draw: the client rewrites its dynamic buffers later in the frame (a spell's ground decal lives in one), and
+// a held draw that read them was either drawn early, before the shade, its brightness flickering from frame to
+// frame, or read vertices already rewritten. A draw from static buffers only keeps reading them, and before the
+// client writes to one of those every held draw is drawn (the lock hooks), except for a write with
+// D3DLOCK_NOOVERWRITE, by which the client promises to leave alone what it has drawn from. A change of render target
+// or depth buffer draws them first too. Drawn early, a spell is shaded again, as before.
 
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -207,6 +211,7 @@ namespace
     struct Counts
     {
         unsigned held = 0, notHeld = 0;              // not held: the list full, or no state block
+        unsigned copied = 0;                         // held with their vertices and indices copied (buffer draws)
         unsigned drawn[kSpellsFlushKinds] = {};      // drawn by each cause
         unsigned flushes[kSpellsFlushKinds] = {};    // times each cause drew the list
         double   holdMs = 0.0, drawMs = 0.0;         // our CPU: holding (the state blocks), and drawing them
@@ -290,6 +295,164 @@ namespace
         default:                  return 0;
         }
     }
+    UINT VertsForPrims(D3DPRIMITIVETYPE prim, UINT pc)
+    {
+        switch (prim)
+        {
+        case D3DPT_POINTLIST:     return pc;
+        case D3DPT_LINELIST:      return pc * 2;
+        case D3DPT_LINESTRIP:     return pc + 1;
+        case D3DPT_TRIANGLELIST:  return pc * 3;
+        case D3DPT_TRIANGLESTRIP:
+        case D3DPT_TRIANGLEFAN:   return pc + 2;
+        default:                  return 0;
+        }
+    }
+
+    // A held draw's vertices and indices copied out of the client's dynamic buffers (stream 0 and the index buffer),
+    // so the draw no longer reads them: it is drawn as an UP draw. The client rewrites its dynamic buffers later in
+    // the frame (a spell's ground decal lives in one), and a held draw that read them was either drawn early, before
+    // the shade, its brightness flickering from frame to frame, or read vertices already rewritten. A draw from
+    // static buffers only (the client's models, most glows) is not copied: those are never rewritten in the frame,
+    // and a lock on them can cost a wait for the GPU. Only stream 0 may be bound (the client's models and particles
+    // use it alone); a draw with more streams, or a lock that fails, keeps reading its buffers and is drawn before
+    // the client writes to them. h holds the call (kind, prim, bvi/mvi/nv/sv/si/pc) on entry.
+    bool CopyBufferDraw(IDirect3DDevice9* dev, Held& h)
+    {
+        auto* d = dev->lpVtbl;
+        for (UINT s = 1; s < 4; ++s)
+        {
+            IDirect3DVertexBuffer9* other = nullptr;
+            UINT off = 0, stride = 0;
+            const HRESULT hr = d->GetStreamSource(dev, s, &other, &off, &stride);
+            if (other)
+                other->lpVtbl->Release(other);
+            if (SUCCEEDED(hr) && other)
+                return false;
+        }
+        IDirect3DVertexBuffer9* vb = nullptr;
+        UINT off = 0, stride = 0;
+        if (FAILED(d->GetStreamSource(dev, 0, &vb, &off, &stride)) || !vb || !stride)
+        {
+            if (vb) vb->lpVtbl->Release(vb);
+            return false;
+        }
+        D3DVERTEXBUFFER_DESC vdesc = {};
+        const bool vbDynamic = SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vdesc)) && (vdesc.Usage & D3DUSAGE_DYNAMIC);
+        IDirect3DIndexBuffer9* ib = nullptr;
+        D3DINDEXBUFFER_DESC idesc = {};
+        bool ibDynamic = false, haveIbDesc = false;
+        if (h.kind == kIdx)
+        {
+            haveIbDesc = SUCCEEDED(d->GetIndices(dev, &ib)) && ib && SUCCEEDED(ib->lpVtbl->GetDesc(ib, &idesc));
+            ibDynamic = haveIbDesc && (idesc.Usage & D3DUSAGE_DYNAMIC);
+            if (!haveIbDesc && ib)
+            {
+                ib->lpVtbl->Release(ib);
+                ib = nullptr;
+            }
+        }
+        if (!vbDynamic && !ibDynamic)
+        {
+            vb->lpVtbl->Release(vb);
+            if (ib) ib->lpVtbl->Release(ib);
+            return false;   // static buffers: kept as a reference, drawn before any write to them
+        }
+        UINT first = 0, nv = 0;
+        if (h.kind == kIdx)
+        {
+            if (h.bvi < 0)
+            {
+                vb->lpVtbl->Release(vb);
+                if (ib) ib->lpVtbl->Release(ib);
+                return false;
+            }
+            first = static_cast<UINT>(h.bvi) + h.mvi;
+            nv = h.nv;
+        }
+        else
+        {
+            first = h.sv;
+            nv = VertsForPrims(h.prim, h.pc);
+        }
+        const unsigned long long start = static_cast<unsigned long long>(off) +
+                                         static_cast<unsigned long long>(first) * stride;
+        const unsigned long long bytes = static_cast<unsigned long long>(nv) * stride;
+        if (!nv || !bytes || bytes > (4ull << 20) || start + bytes > 0xFFFFFFFFull)
+        {
+            vb->lpVtbl->Release(vb);
+            if (ib) ib->lpVtbl->Release(ib);
+            return false;
+        }
+        void* p = nullptr;
+        bool ok = false;
+        if (SUCCEEDED(vb->lpVtbl->Lock(vb, static_cast<UINT>(start), static_cast<UINT>(bytes), &p,
+                                       D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) && p)
+        {
+            const BYTE* src = static_cast<const BYTE*>(p);
+            h.verts.assign(src, src + static_cast<size_t>(bytes));
+            vb->lpVtbl->Unlock(vb);
+            ok = true;
+        }
+        vb->lpVtbl->Release(vb);
+        if (!ok)
+        {
+            if (ib) ib->lpVtbl->Release(ib);
+            return false;
+        }
+        if (h.kind == kIdx)
+        {
+            const UINT ni = IndexCount(h.prim, h.pc);
+            const UINT isz = idesc.Format == D3DFMT_INDEX32 ? 4u : 2u;
+            const unsigned long long ibytes = static_cast<unsigned long long>(ni) * isz;
+            void* q = nullptr;
+            bool iok = false;
+            if (haveIbDesc && ni && (idesc.Format == D3DFMT_INDEX16 || idesc.Format == D3DFMT_INDEX32) &&
+                ibytes <= (4ull << 20) && static_cast<unsigned long long>(h.si) * isz <= 0xFFFFFFFFull &&
+                SUCCEEDED(ib->lpVtbl->Lock(ib, h.si * isz, static_cast<UINT>(ibytes), &q,
+                                           D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) && q)
+            {
+                h.idx.resize(static_cast<size_t>(ibytes));
+                const BYTE* src = static_cast<const BYTE*>(q);
+                for (UINT k = 0; k < ni; ++k)
+                {
+                    if (isz == 4)
+                    {
+                        DWORD v = 0;
+                        memcpy(&v, src + static_cast<size_t>(k) * 4, 4);
+                        v -= h.mvi;
+                        memcpy(h.idx.data() + static_cast<size_t>(k) * 4, &v, 4);
+                    }
+                    else
+                    {
+                        WORD v = 0;
+                        memcpy(&v, src + static_cast<size_t>(k) * 2, 2);
+                        v = static_cast<WORD>(v - h.mvi);
+                        memcpy(h.idx.data() + static_cast<size_t>(k) * 2, &v, 2);
+                    }
+                }
+                ib->lpVtbl->Unlock(ib);
+                iok = true;
+            }
+            if (ib) ib->lpVtbl->Release(ib);
+            if (!iok)
+            {
+                h.verts.clear();
+                return false;
+            }
+            h.fmt = idesc.Format;
+            h.mvi = 0;
+            h.kind = kIdxUP;
+        }
+        else
+        {
+            h.stride = stride;
+            h.kind = kUP;
+        }
+        for (const void*& b : h.bufs)
+            b = nullptr;   // no longer read: never a reason to draw it early
+        return true;
+    }
 }
 
 void SpellsAttach(const SpellCalls& calls)
@@ -316,6 +479,8 @@ bool SpellsHoldDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT sv, UINT 
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kDraw; h.prim = prim; h.sv = sv; h.pc = pc;
+    if (CopyBufferDraw(dev, h))
+        ++g_now.copied;
     return Keep(std::move(h), t0);
 }
 
@@ -326,6 +491,8 @@ bool SpellsHoldIdx(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, INT bvi, UINT m
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kIdx; h.prim = prim; h.bvi = bvi; h.mvi = mvi; h.nv = nv; h.si = si; h.pc = pc;
+    if (CopyBufferDraw(dev, h))
+        ++g_now.copied;
     return Keep(std::move(h), t0);
 }
 
@@ -371,6 +538,13 @@ void SpellsFlush(IDirect3DDevice9* dev, SpellFlush why)
         loggedFlush = true;
         Log("spells: first flush: %u held draws drawn, cause %d", static_cast<unsigned>(g_held.size()),
             static_cast<int>(why));
+    }
+    static bool loggedEarly = false;
+    if (!loggedEarly && why != kSpellsAtWorldEnd)
+    {
+        loggedEarly = true;
+        Log("spells: first early flush: %u held draws drawn, cause %d (not at the world's end)",
+            static_cast<unsigned>(g_held.size()), static_cast<int>(why));
     }
     // The device as it is now, put back after: each held draw sets its own state, but not the render target or the
     // depth buffer, which are the world's whenever they are drawn (a change of either draws them first).
@@ -436,16 +610,38 @@ void SpellsNoteConstants(UINT end)
 void SpellsFrameText(char* out, size_t size)
 {
     const Counts& c = g_last;
-    snprintf(out, size, "spells: last frame %u additive draws held (%u not: the list full or no state block); drawn "
+    snprintf(out, size, "spells: last frame %u additive draws held (%u not: the list full or no state block), %u "
+             "with vertices and indices copied; drawn "
              "%u at the world's end, %u before a write to their buffer (%u times), %u before a change of target (%u "
              "times), %u otherwise (%u times); our CPU %.3f ms to hold, %.3f ms to draw; %u vertex shader constants kept",
-             c.held, c.notHeld, c.drawn[kSpellsAtWorldEnd], c.drawn[kSpellsBufferWrite], c.flushes[kSpellsBufferWrite],
-             c.drawn[kSpellsTarget], c.flushes[kSpellsTarget], c.drawn[kSpellsOther], c.flushes[kSpellsOther],
-             c.holdMs, c.drawMs, g_vsEnd);
+             c.held, c.notHeld, c.copied, c.drawn[kSpellsAtWorldEnd], c.drawn[kSpellsBufferWrite],
+             c.flushes[kSpellsBufferWrite], c.drawn[kSpellsTarget], c.flushes[kSpellsTarget], c.drawn[kSpellsOther],
+             c.flushes[kSpellsOther], c.holdMs, c.drawMs, g_vsEnd);
 }
 
 void SpellsFrameEnd()
 {
     g_last = g_now;
     g_now = Counts();
+    // Every 30 s a line, so a test log shows the hold ran in the world, not only at start-up.
+    static double   nextLog = 0.0;
+    static unsigned withHeld = 0, held = 0, copied = 0, atEnd = 0, early = 0;
+    if (g_last.held || g_last.drawn[kSpellsAtWorldEnd] || g_last.drawn[kSpellsBufferWrite] ||
+        g_last.drawn[kSpellsTarget] || g_last.drawn[kSpellsOther])
+        ++withHeld;
+    held += g_last.held;
+    copied += g_last.copied;
+    atEnd += g_last.drawn[kSpellsAtWorldEnd];
+    early += g_last.drawn[kSpellsBufferWrite] + g_last.drawn[kSpellsTarget] + g_last.drawn[kSpellsOther];
+    const double now = Now();
+    if (nextLog == 0.0)
+        nextLog = now + 30.0;
+    if (now >= nextLog)
+    {
+        nextLog = now + 30.0;
+        if (withHeld)
+            Log("spells: 30 s: %u frames with held draws, %u held (%u with vertices and indices copied), %u drawn at "
+                "the world's end, %u drawn early", withHeld, held, copied, atEnd, early);
+        withHeld = held = copied = atEnd = early = 0;
+    }
 }
