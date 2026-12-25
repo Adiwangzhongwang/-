@@ -39,8 +39,13 @@ jobs:
           grep -n "spellabove.cpp" comfyatmosphere/CMakeLists.txt
           grep -n "keepSpells" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini
           grep -n "comfyNightKeepSpells" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "SpellAboveReplay" comfyatmosphere/src/comfyatmos.cpp
-          ! grep -rn "SpellLight\|spelllight" comfyatmosphere/CMakeLists.txt comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spellabove.h
+          test -f comfyatmosphere/src/spells.cpp
+          test -f comfyatmosphere/src/spells.h
+          grep -n "spells.cpp" comfyatmosphere/CMakeLists.txt
+          grep -n "spellsOnTop" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/comfyatmos.ini
+          grep -n "SpellsHoldDraw" comfyatmosphere/src/comfyatmos.cpp
+          grep -n "SpellsFlush" comfyatmosphere/src/comfyatmos.cpp
+          grep -n "VolumeDrawShade" comfyatmosphere/src/volume.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
