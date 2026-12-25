@@ -643,6 +643,8 @@ struct WaterSettings
                                  // water part's, 4 the bodies' draw, 8 the surface's depth over them; 16 our draws
                                  // through a shader of one colour (2026-10-11), 32 the sand part without its
                                  // classifying draw
+    int   probeMask = 0;         // DIAGNOSTIC (2026-12-26, measuring only; 0 in normal use): bits skip parts of the
+                                 // water shader (see gTest0..2 in water.cpp)
 };
 
 // Lighthouses at night (beacon.cpp, 2026-10-05): a beacon in the lamp room and two turning beams.

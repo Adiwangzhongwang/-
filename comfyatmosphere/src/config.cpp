@@ -314,6 +314,7 @@ void LoadSettings(const wchar_t* ini)
     s.water.trace       = Clamp(GetF(kWater, L"trace",     s.water.trace,     ini), 0.0f, 60.0f);
     s.water.debug       = GetI(kWater, L"debug", s.water.debug, ini);
     s.water.debugSkip   = GetI(kWater, L"debugSkip", s.water.debugSkip, ini);
+    s.water.probeMask   = GetI(kWater, L"probeMask", s.water.probeMask, ini);
     s.depth.enabled     = GetB(kDepth, L"enabled", s.depth.enabled, ini);
     s.depth.seeThrough  = GetB(kDepth, L"seeThrough", s.depth.seeThrough, ini);
     s.depth.seeThroughNear = Clamp(GetF(kDepth, L"seeThroughNear", s.depth.seeThroughNear, ini), 0.0f, 50.0f);
