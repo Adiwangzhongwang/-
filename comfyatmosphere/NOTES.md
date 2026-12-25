@@ -3783,9 +3783,14 @@ only (most glows and models) keeps reading them: those are not rewritten in the 
 a wait for the GPU. A draw with more than one stream, or whose lock fails, also keeps reading its buffers and is
 drawn before any write to them, as before.
 
-The log now tells whether it worked: `spells: first early flush` (a flush before the world's end), and every 30 s
-`spells: 30 s: N frames with held draws, M held (K with vertices and indices copied), X drawn at the world's end,
-Y drawn early`.
+The log now tells whether it worked and what it costs: `spells: first early flush` (a flush before the world's end),
+and every 30 s a line with the frame rate, the frames over 25 ms, the hold's counts and its CPU a frame:
+`spells: 30 s: N frames, F fps on average, S over 25 ms (the worst W ms); H with held draws (at most M a frame),
+T held (C with vertices and indices copied), X drawn at the world's end, Y drawn early; our CPU a frame A ms to
+hold (at most B), D ms to draw (at most E)`. The owner's first test also dropped frames at the fountain and while
+swimming, where the client draws many additive particles from its dynamic buffers: each write to such a buffer drew
+the held list early, a state block captured and applied for each. With the copies those writes draw nothing early
+any more; the 30 s line will show whether the drops are gone and how much of the rest is the hold's own CPU.
 
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
