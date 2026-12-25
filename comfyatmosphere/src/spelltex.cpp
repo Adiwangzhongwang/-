@@ -453,7 +453,10 @@ namespace
     // time after which to try again (do not remember a miss for good: that took the fireball out, v8.1).
     // rehashAt: when this object may be re-hashed again on a vertex-count mismatch (v15; 0 = at once).
     // checked: when the content was last hashed; an accepted entry is re-hashed after kTtlSec (v15).
-    struct TexCache { int idx; unsigned int w, h, fmt; double retryAt; double rehashAt; double checked; };
+    // hash: the top-mip hash the answer was made from (0 if never hashed); kept so an async caller can look
+    // the hash up in its own tables (particle textures the spelltex table does not hold).
+    struct TexCache { int idx; unsigned int w, h, fmt; double retryAt; double rehashAt; double checked;
+                      unsigned long long hash; };
     std::unordered_map<unsigned long long, TexCache> g_cache;
 
     // v13: a texture's address is not its identity. The client unloads a spell's model when it is no longer
@@ -584,7 +587,7 @@ namespace
             // not a DXT texture, or a size and format no spell texture has: never a spell texture; remember it
             if (g_cache.size() > 8000)
                 g_cache.clear();
-            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now() };
+            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
             return -1;
         }
         if (g_texFrameMs >= kLockBudgetMs)
@@ -603,14 +606,15 @@ namespace
             ++g_texFails;
             if (g_cache.size() > 8000)
                 g_cache.clear();
-            g_cache[key] = { -1, w, h, fmt, Now() + kFailRetrySec, 0.0, 0.0 };
+            g_cache[key] = { -1, w, h, fmt, Now() + kFailRetrySec, 0.0, 0.0, 0 };
             return -2;                                  // busy: try again shortly, never cache the miss for good
         }
         const unsigned rowBytes = (w / 4) * blocks;
         const unsigned rows = h / 4;
+        unsigned long long hv = 0;
         if (lr.Pitch >= static_cast<INT>(rowBytes))
         {
-            unsigned long long hv = 0xcbf29ce484222325ULL;
+            hv = 0xcbf29ce484222325ULL;
             for (unsigned y = 0; y < rows; ++y)
             {
                 const unsigned char* p = static_cast<const unsigned char*>(lr.pBits) + y * lr.Pitch;
@@ -629,7 +633,7 @@ namespace
         ++g_texLocks;
         if (g_cache.size() > 8000)
             g_cache.clear();
-        g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now() };
+        g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now(), hv };
         return idx;
     }
 }
@@ -688,6 +692,192 @@ int SpellTexIndex(IDirect3DBaseTexture9* tex)
     return HashTex(t, w, h, fmt, key);
 }
 
+// --- asynchronous readback (2026-12-26) ----------------------------------------------------------------
+// LockRect on a default-pool texture makes the driver copy the image back and wait for the GPU: a frame
+// hitch of a millisecond or more (v8.1: every DXT draw locked again, 144 fps -> 5). The spell light must
+// not cost a frame (the owner, 2026-12-26), so a texture the cache does not know is copied on the GPU into
+// a D3DPOOL_SYSTEMMEM texture with UpdateTexture (queued on the device, no wait), and the copy is hashed a
+// couple of frames later: LockRect on a system-memory texture is a plain CPU read.
+unsigned g_frame = 0;
+constexpr int kMaxPending = 6;
+struct PendingCopy
+{
+    IDirect3DTexture9* sys;
+    unsigned w, h, fmt;
+    unsigned dueFrame;
+    unsigned long long hash;
+    int idx;
+    bool hashed;
+};
+std::unordered_map<unsigned long long, PendingCopy> g_pending;
+std::unordered_map<unsigned long long, double> g_forgetAt;
+unsigned g_asyncStarted = 0, g_asyncDone = 0, g_asyncFail = 0;
+
+void DropPending(std::unordered_map<unsigned long long, PendingCopy>::iterator it)
+{
+    if (it->second.sys)
+        it->second.sys->lpVtbl->Release(it->second.sys);
+    g_pending.erase(it);
+}
+
+bool StartCopy(IDirect3DDevice9* dev, IDirect3DTexture9* t, unsigned w, unsigned h, unsigned fmt,
+               unsigned long long key, unsigned levels)
+{
+    IDirect3DTexture9* sys = nullptr;
+    if (FAILED(dev->lpVtbl->CreateTexture(dev, w, h, levels, 0, static_cast<D3DFORMAT>(fmt), D3DPOOL_SYSTEMMEM, &sys,
+                                          nullptr)) || !sys)
+        return false;
+    if (FAILED(dev->lpVtbl->UpdateTexture(dev, reinterpret_cast<IDirect3DBaseTexture9*>(t),
+                                          reinterpret_cast<IDirect3DBaseTexture9*>(sys))))
+    {
+        sys->lpVtbl->Release(sys);
+        return false;
+    }
+    PendingCopy p = {};
+    p.sys = sys;
+    p.w = w;
+    p.h = h;
+    p.fmt = fmt;
+    p.dueFrame = g_frame + 2;
+    p.idx = -1;
+    g_pending[key] = p;
+    ++g_asyncStarted;
+    return true;
+}
+
+// Hash the system-memory copy's top mip (a CPU read: no GPU wait) and look it up in the spelltex table.
+int HashSys(PendingCopy& p, unsigned long long& hashOut)
+{
+    hashOut = 0;
+    D3DLOCKED_RECT lr = {};
+    if (FAILED(p.sys->lpVtbl->LockRect(p.sys, 0, &lr, nullptr, D3DLOCK_READONLY)) || !lr.pBits)
+        return -1;
+    const unsigned fk = p.fmt == D3DFMT_DXT1 ? 0u : (p.fmt == D3DFMT_DXT3 ? 1u : 7u);
+    const int blocks = fk == 0 ? 8 : 16;
+    const unsigned rowBytes = (p.w / 4) * blocks;
+    const unsigned rows = p.h / 4;
+    unsigned long long hv = 0xcbf29ce484222325ULL;
+    if (lr.Pitch >= static_cast<INT>(rowBytes))
+    {
+        for (unsigned y = 0; y < rows; ++y)
+        {
+            const unsigned char* q = static_cast<const unsigned char*>(lr.pBits) + y * lr.Pitch;
+            for (unsigned x = 0; x < rowBytes; ++x)
+            {
+                hv ^= q[x];
+                hv *= 0x100000001b3ULL;
+            }
+        }
+    }
+    p.sys->lpVtbl->UnlockRect(p.sys, 0);
+    hashOut = hv;
+    return FindHash(hv);
+}
+
+int SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsigned long long* hashOut)
+{
+    if (hashOut)
+        *hashOut = 0;
+    ++g_texCalls;
+    if (!tex || tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
+        return -1;
+    auto* t = reinterpret_cast<IDirect3DTexture9*>(tex);
+    D3DSURFACE_DESC d = {};
+    if (FAILED(t->lpVtbl->GetLevelDesc(t, 0, &d)))
+        return -1;
+    const unsigned w = d.Width, h = d.Height, fmt = static_cast<unsigned>(d.Format);
+    const unsigned long long key = TexObjectKey(tex);
+    // Not a DXT texture, or a size and format no spell texture has: never a spell texture, no copy needed.
+    const unsigned fk = fmt == D3DFMT_DXT1 ? 0u : (fmt == D3DFMT_DXT3 ? 1u : (fmt == D3DFMT_DXT5 ? 7u : 0xFFu));
+    const int blocks = fk == 0 ? 8 : (fk == 1 || fk == 7 ? 16 : 0);
+    if (!blocks || (w % 4) != 0 || (h % 4) != 0 || w < 4 || h < 4 || w > 4096 || h > 4096 ||
+        !SizeInTable(w, h, fk))
+    {
+        if (g_cache.size() > 8000)
+            g_cache.clear();
+        g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
+        return -1;
+    }
+    // 1) a copy in flight (or finished and waiting to be hashed)
+    auto pit = g_pending.find(key);
+    if (pit != g_pending.end())
+    {
+        if (pit->second.w == w && pit->second.h == h && pit->second.fmt == fmt)
+        {
+            PendingCopy& p = pit->second;
+            if (!p.hashed)
+            {
+                if (g_frame < p.dueFrame)
+                    return -2;                                  // the GPU copy is still on its way
+                unsigned long long hv = 0;
+                const int idx = HashSys(p, hv);
+                p.hash = hv;
+                p.idx = idx;
+                p.hashed = true;
+                ++g_asyncDone;
+                if (g_cache.size() > 8000)
+                    g_cache.clear();
+                g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now(), hv };
+            }
+            if (hashOut)
+                *hashOut = p.hash;
+            const int r = p.idx;
+            DropPending(pit);
+            return r;
+        }
+        DropPending(pit);                                   // same object, another picture/size
+    }
+    // 2) cached answer
+    auto it = g_cache.find(key);
+    if (it != g_cache.end() && it->second.w == w && it->second.h == h && it->second.fmt == fmt)
+    {
+        const int cached = it->second.idx;
+        if (cached >= 0)
+        {
+            ++g_texHits;
+            if (hashOut)
+                *hashOut = SpellTexHash(cached);
+            return cached;
+        }
+        if (it->second.retryAt <= 0.0 || Now() < it->second.retryAt)
+        {
+            ++g_texHits;
+            if (hashOut && it->second.hash)
+                *hashOut = it->second.hash;                 // hashed, just not in the spelltex table
+            return cached;
+        }
+    }
+    // 3) new texture: copy on the GPU now, hash the copy two frames later
+    if (dev && static_cast<int>(g_pending.size()) < kMaxPending)
+    {
+        const unsigned levels = t->lpVtbl->GetLevelCount(t);
+        if (StartCopy(dev, t, w, h, fmt, key, levels ? levels : 1))
+            return -2;
+    }
+    // 4) no device, or too many copies already in flight: no answer this frame. Never the blocking hash: the
+    // caller (spelllight.cpp) is a frame-time feature and may not stall the GPU for a texture.
+    ++g_asyncFail;
+    return -1;
+}
+
+void SpellTexForget(IDirect3DBaseTexture9* tex)
+{
+    if (!tex || tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
+        return;
+    const unsigned long long key = TexObjectKey(tex);
+    const double now = Now();
+    auto fit = g_forgetAt.find(key);
+    if (fit != g_forgetAt.end() && now - fit->second < 0.5)
+        return;
+    if (g_forgetAt.size() > 4000)
+        g_forgetAt.clear();
+    g_forgetAt[key] = now;
+    g_cache.erase(key);
+    auto pit = g_pending.find(key);
+    if (pit != g_pending.end())
+        DropPending(pit);
+}
+
 // v15: a mesh draw whose vertex count does not match the spell texture the cache names may be a stale
 // entry (the object was reused for another picture of the same size and format). Hash it again unless it
 // was just re-hashed or this frame's lock budget is spent; -3 means "no re-check, keep the old answer".
@@ -719,6 +909,7 @@ int SpellTexRecheck(IDirect3DBaseTexture9* tex)
 void SpellTexFrame()
 {
     g_texFrameMs = 0.0;
+    ++g_frame;
 }
 
 // The DeBUG button (/atmos spellfix): drop every cached answer, negative entries included, so every spell
@@ -727,6 +918,11 @@ void SpellTexFrame()
 void SpellTexReset()
 {
     g_cache.clear();
+    for (auto& kv : g_pending)
+        if (kv.second.sys)
+            kv.second.sys->lpVtbl->Release(kv.second.sys);
+    g_pending.clear();
+    g_forgetAt.clear();
     g_texCalls = g_texHits = g_texLocks = g_texFails = g_texSkips = g_texRehashes = 0;
     g_texLockMs = 0.0;
     g_texFrameMs = 0.0;

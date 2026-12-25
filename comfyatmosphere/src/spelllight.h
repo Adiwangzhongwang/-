@@ -48,6 +48,7 @@ struct SpellLightDraw
     UINT  count;                  // up: number of vertices; vb: how many from 'first'
     UINT  first;                  // vb draws: first vertex read (startVertex, or baseVertex + minIndex)
     unsigned drawVerts;           // the draw's vertex count for the fallback match (texture + count)
+    DWORD diffuse;                // particle draws: the first vertex's diffuse colour (D3DCOLOR), 0 if none
 };
 void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d);
 // This frame's spell lights, as LampLight entries (camera-relative position, hue in colour, spell = true).

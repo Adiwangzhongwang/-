@@ -7,6 +7,14 @@
 // Index of the spell texture the texture's top mip hashes to, or -1 (not a spell texture), or -2 (deferred:
 // the frame's hash budget is spent or the texture is busy; look again on a later frame).
 int  SpellTexIndex(IDirect3DBaseTexture9* tex);
+// Async index (spell light): the same answer, but a texture the cache does not know is first copied on the
+// GPU into a system-memory copy (UpdateTexture: queued, no wait) and hashed a couple of frames later by a
+// CPU read, so the frame never waits on the GPU. -2 until the copy is hashed. hashOut (may be null) gets
+// the top-mip FNV hash when known, also for a texture the spelltex table does not hold.
+int  SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsigned long long* hashOut);
+// The client may have put another picture into the same texture object (a model draw's vertex count did
+// not match): drop the cached answer so the next SpellTexIndexAsync copies and hashes it afresh (throttled).
+void SpellTexForget(IDirect3DBaseTexture9* tex);
 // Hash the texture again if the cached entry was not just re-hashed (a mesh draw whose vertex count does not
 // match may be looking at a stale entry). Returns the index now, or -3 when no re-check was made.
 int  SpellTexRecheck(IDirect3DBaseTexture9* tex);
