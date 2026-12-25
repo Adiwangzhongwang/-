@@ -601,9 +601,14 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     float  wakeFoam  = 0.0;
     float  part      = 0.0;   // the drawn foam parted along a path through it: 1 clear (2026-10-05, the owner)
     // Not on a pixel this draw drops (2026-10-11): the sand part ran it over all the open water.
+    // Unrolled (2026-12-26, the frame rate): ps_3_0 has no relative addressing of the constants, so gTrail[wi * 8 + wj]
+    // under a loop index cost a 32-way compare-and-select for every point read, 90 instructions a segment. With the
+    // loops unrolled the index is a constant and the points are read straight from their registers.
     const int trails = keep >= 0.0 && gWake.y > 0.0 && gTest1.x < 0.5 ? (int)gWake.x : 0;
-    [loop] for (int wi = 0; wi < trails; ++wi)
+    [unroll] for (int wi = 0; wi < 4; ++wi)
     {
+        if (wi >= trails)
+            break;
         // Far from the trail's maker, nothing: a trail is at most some 5 yards long and its arms reach 2 out.
         // A ship's trail (2026-10-06, the owner) is a body's at sc times the size and sc times as slow: its head's
         // age holds -sc.
@@ -619,7 +624,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
         float  bestLat = 1e6, bestS = 0.0, bestAge = 1e6, bestSub = 0.0;
         float2 bestDir = 0.0;
         float  sAcc = 0.0;
-        [loop] for (int wj = 0; wj < 7; ++wj)
+        [unroll] for (int wj = 0; wj < 7; ++wj)
         {
             float4 a = gTrail[wi * 8 + wj], b = gTrail[wi * 8 + wj + 1];
             if (b.w < 0.0)
@@ -813,9 +818,12 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     // half yard, where it is; each stays there, grows over the first fifth of its life and then shrinks and fades out, so a body moving
     // leaves a trail of them and one standing still parts nothing. In the swash too: there the feet are over the
     // flat water and no wake trail starts. A following disc and a channel along the wake's path came first.
+    // Unrolled (2026-12-26, the frame rate): gPart[pi] under a loop index cost an 8-way select a particle.
     const int parts = gTest2.y < 0.5 ? 8 : 0;
-    [loop] for (int pi = 0; pi < parts; ++pi)
+    [unroll] for (int pi = 0; pi < 8; ++pi)
     {
+        if (pi >= parts)
+            break;
         float4 pp = gPart[pi];
         if (pp.w < 0.0)
             break;
@@ -949,9 +957,13 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     // far from the camera across the water the furthest reaches (2026-10-11, the frame rate): a pixel past that has
     // no ring near it and skips the loop. Most of the water on the screen lies past it.
     const float ringN = fmod(gReach.w, 32.0), ringFar = floor(gReach.w / 32.0);
+    // Unrolled (2026-12-26, the frame rate): as the wake's, a ring read under a loop index cost a 16-way select for
+    // gRing[i] and another for gRingD[i], for every ring the pixel passes, and 16 compares for each one it does not.
     const int   rings = gTest2.x < 0.5 && dot(rel.xy, rel.xy) < ringFar * ringFar ? (int)(ringN + 0.5) : 0;
-    [loop] for (int i = 0; i < rings; ++i)
+    [unroll] for (int i = 0; i < 16; ++i)
     {
+        if (i >= rings)
+            break;
         float4 g   = gRing[i];
         // First a test of a few instructions: the radius is at most 0.3 + 0.0211 x g.w (age <= 2.6 s, g.w = age +
         // 8 x speed), plus 2.2 (below). Done after the ring's other terms, the loop cost 4 ms at 2560 x 1440.
