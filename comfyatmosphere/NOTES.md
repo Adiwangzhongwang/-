@@ -3827,6 +3827,29 @@ write comes before the world's end, and a write while many draws are held draws 
 author's trade, taken for the frame cost. The CPU a held draw: one state block capture and five buffer lookups to
 hold (the author's 2.5 microseconds), one Apply and one call to draw back (7.4).
 
+**The fountain blinked again, and why (fifth test).** The owner: the fountain in Stormwind's trade district still
+flashed white and dark frame by frame, and swimming still dropped frames. The fountain's water is a building's
+liquid (`kCityWater`, Stormwind.wmo's MLIQ, texture 6BAA8170, its colour read as 0.00 0.00 0.00): our pass draws it
+(`WaterFlush`) and hides the game's own draw. Our pass is not drawn at the water draw itself: the chunks wait in
+`g_pending` and `WaterFlush` draws them all at the first draw after them that is not water (or at the world's end).
+The fountain's spray is a fixed-function additive particle drawn before the water in the client's frame. In the old
+order it was drawn before the game's water, and the water blended over it (the basin steady at 145 to 147, the
+upstream measurement). Held, it waited for the world's end, after our water pass: over the water, the basin 176 to
+182 in most frames. On the frames that flushed held draws early before a write to a dynamic buffer, the spray was
+drawn before our water pass and the basin stayed 145: the blink. `FlushSpells(dev, kSpellsWater)` is now called
+before `WaterBeforeDraw` at each water draw: a held draw was held only while no chunk was pending (a pending chunk
+is flushed before any draw that is not water), so every held draw at that point was made before this water and is
+drawn before our pass, under the water as under the game's water before; a held draw made after the water waits for
+the world's end or the next water batch, over it, again as in the client's order. With the camera under the water
+our pass draws nothing and the game's water is drawn right after, so the same flush puts them under it as well. The
+30 s line adds the draws drawn before a water draw (`%u before a water draw (%u times)`), the frame text too.
+
+Swimming: the frame log never came from the addon's command (`/atmos framelog`), so the mod now starts it by
+itself: a 12 s frame log, at most once a minute, while the player is in the water (`WaterPlayerIn`: the map's water
+or a building's water, the player 0.15 to 3 yards under its surface), with a `framelog: swimming at (x y z)` line.
+Its `framelog:` lines give the water's CPU and GPU time (`the water on the GPU a frame: X ms for its copies and the
+wet sand, Y ms from its first chunk to the world's end`), which is what the next step needs.
+
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
 "The full screen glow is quite bright." With Full Screen Glow on, the client draws three passes after the world

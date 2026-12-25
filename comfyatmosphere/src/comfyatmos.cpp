@@ -1536,6 +1536,21 @@ namespace
         SplashFileReady(); // and the rain splash's
         SpellAboveFrameBegin();
         SpellsFrameEnd();
+        // Swimming: the water fills the screen and its cost is the frame's (water.cpp). A frame log of 12 s, once
+        // a minute while the player is in the water: the log then gives the swimming frames' times, our CPU and
+        // the water's GPU time without anyone typing a command.
+        {
+            static double nextSwim = 0.0;
+            const double now = Now();
+            if (now >= nextSwim && !FrameLogRunning() && !BenchRunning() && WaterPlayerIn())
+            {
+                nextSwim = now + 60.0;
+                float pl[3] = {};
+                if (ClientPlayer(pl))
+                    Log("framelog: swimming at (%.1f %.1f %.1f): 12 s of frames timed", pl[0], pl[1], pl[2]);
+                FrameLogStart(12.0);
+            }
+        }
         g_frameDraws = 0;
         g_lastPersp  = false;
         g_worldEnded = false;
@@ -3322,6 +3337,7 @@ namespace
             {
                 if (isWater)
                 {
+                    FlushSpells(dev, kSpellsWater);   // drawn before our water, as in the pass (see below)
                     g_inPass = true;
                     WaterBeforeDraw(dev, chunk);
                     g_inPass = false;
@@ -3342,6 +3358,16 @@ namespace
             }
             if (isWater)
             {
+                // Our water pass is drawn over the world at the water draw (water.cpp, WaterFlush), the held chunks
+                // together at the first draw after them that is not water. A held draw was held only when no chunk
+                // was pending (a chunk is flushed before any draw that is not water), so every held draw here was
+                // made before this water: drawn now, it lies under our water, as it lay under the game's water
+                // before. Held to the world's end, a draw made before the water was drawn over it: the fountain's
+                // spray lit the basin in most frames, and the frames that drew it early before a write to its
+                // buffer stayed dark: the basin blinked white and dark frame by frame. With the camera under the
+                // water our pass draws nothing (the shader clips at the surface) and the game's water is drawn
+                // right after, so flushing here still puts these draws under it.
+                FlushSpells(dev, kSpellsWater);
                 // The foam (water.cpp): the depth under the water is copied before the first draw, and the foam
                 // drawn over each chunk after the client's.
                 const unsigned long long w0 = g_hookTiming ? __rdtsc() : 0;

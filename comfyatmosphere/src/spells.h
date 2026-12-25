@@ -26,7 +26,7 @@ bool SpellsHoldIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT mvi, UIN
                      D3DFORMAT fmt, const void* data, UINT stride);
 
 // Every held draw drawn now, in the order the client made them, and let go. why: for the counts.
-enum SpellFlush { kSpellsAtWorldEnd, kSpellsBufferWrite, kSpellsTarget, kSpellsOther, kSpellsFlushKinds };
+enum SpellFlush { kSpellsAtWorldEnd, kSpellsBufferWrite, kSpellsTarget, kSpellsOther, kSpellsWater, kSpellsFlushKinds };
 void SpellsFlush(IDirect3DDevice9* dev, SpellFlush why);
 bool SpellsPending();
 bool SpellsPendingUses(const void* buffer);   // a vertex or index buffer one of them draws from

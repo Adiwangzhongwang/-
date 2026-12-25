@@ -389,11 +389,18 @@ void SpellsFlush(IDirect3DDevice9* dev, SpellFlush why)
             static_cast<int>(why));
     }
     static bool loggedEarly = false;
-    if (!loggedEarly && why != kSpellsAtWorldEnd)
+    if (!loggedEarly && why != kSpellsAtWorldEnd && why != kSpellsWater)
     {
         loggedEarly = true;
         Log("spells: first early flush: %u held draws drawn, cause %d (not at the world's end)",
             static_cast<unsigned>(g_held.size()), static_cast<int>(why));
+    }
+    static bool loggedWater = false;
+    if (!loggedWater && why == kSpellsWater)
+    {
+        loggedWater = true;
+        Log("spells: first flush before a water draw: %u held draws drawn under our water (the client's order)",
+            static_cast<unsigned>(g_held.size()));
     }
     // The device as it is now, put back after: each held draw sets its own state, but not the render target or the
     // depth buffer, which are the world's whenever they are drawn (a change of either draws them first).
@@ -462,10 +469,11 @@ void SpellsFrameText(char* out, size_t size)
     const Counts& c = g_last;
     snprintf(out, size, "spells: last frame %u additive draws held (%u not: the list full or no state block); drawn "
              "%u at the world's end, %u before a write to their buffer (%u times), %u before a change of target (%u "
-             "times), %u otherwise (%u times); our CPU %.3f ms to hold, %.3f ms to draw; %u vertex shader constants kept",
+             "times), %u before a water draw (%u times), %u otherwise (%u times); our CPU %.3f ms to hold, %.3f ms "
+             "to draw; %u vertex shader constants kept",
              c.held, c.notHeld, c.drawn[kSpellsAtWorldEnd], c.drawn[kSpellsBufferWrite], c.flushes[kSpellsBufferWrite],
-             c.drawn[kSpellsTarget], c.flushes[kSpellsTarget], c.drawn[kSpellsOther], c.flushes[kSpellsOther],
-             c.holdMs, c.drawMs, g_vsEnd);
+             c.drawn[kSpellsTarget], c.flushes[kSpellsTarget], c.drawn[kSpellsWater], c.flushes[kSpellsWater],
+             c.drawn[kSpellsOther], c.flushes[kSpellsOther], c.holdMs, c.drawMs, g_vsEnd);
 }
 
 void SpellsFrameEnd()
@@ -476,6 +484,7 @@ void SpellsFrameEnd()
     // log shows whether the hold costs frames at all (the owner: none at all; raids must not stutter).
     static double   nextLog = 0.0, lastFrame = 0.0;
     static unsigned withHeld = 0, held = 0, notHeld = 0, atEnd = 0, early = 0, maxHeld = 0, earlyFlushes = 0;
+    static unsigned beforeWater = 0;
     static unsigned frames = 0, slow = 0;
     static double   sumMs = 0.0, worstMs = 0.0, sumHold = 0.0, maxHold = 0.0, sumDraw = 0.0, maxDraw = 0.0;
     const double now = Now();
@@ -495,8 +504,10 @@ void SpellsFrameEnd()
     held += g_last.held;
     notHeld += g_last.notHeld;
     atEnd += g_last.drawn[kSpellsAtWorldEnd];
-    const unsigned e = g_last.drawn[kSpellsBufferWrite] + g_last.drawn[kSpellsTarget] + g_last.drawn[kSpellsOther];
+    const unsigned e = g_last.drawn[kSpellsBufferWrite] + g_last.drawn[kSpellsTarget] + g_last.drawn[kSpellsOther] +
+                       g_last.drawn[kSpellsWater];
     early += e;
+    beforeWater += g_last.drawn[kSpellsWater];
     if (e)
         ++earlyFlushes;
     sumHold += g_last.holdMs;
@@ -510,12 +521,13 @@ void SpellsFrameEnd()
         nextLog = now + 30.0;
         if (withHeld || slow)
             Log("spells: 30 s: %u frames, %.1f fps on average, %u over 25 ms (the worst %.0f ms); %u with held draws "
-                "(at most %u a frame), %u held (%u not held), %u drawn at the world's end, %u drawn early (%u frames); "
-                "our CPU a frame %.2f ms to hold (at most %.2f), %.2f ms to draw (at most %.2f)",
+                "(at most %u a frame), %u held (%u not held), %u drawn at the world's end, %u drawn early (%u frames, "
+                "%u before a water draw); our CPU a frame %.2f ms to hold (at most %.2f), %.2f ms to draw (at most "
+                "%.2f)",
                 frames, sumMs > 0.0 ? 1000.0 * frames / sumMs : 0.0, slow, worstMs, withHeld, maxHeld, held, notHeld,
-                atEnd, early, earlyFlushes, frames ? sumHold / frames : 0.0, maxHold, frames ? sumDraw / frames : 0.0,
-                maxDraw);
-        withHeld = held = notHeld = atEnd = early = maxHeld = frames = slow = earlyFlushes = 0;
+                atEnd, early, earlyFlushes, beforeWater, frames ? sumHold / frames : 0.0, maxHold,
+                frames ? sumDraw / frames : 0.0, maxDraw);
+        withHeld = held = notHeld = atEnd = early = maxHeld = frames = slow = earlyFlushes = beforeWater = 0;
         sumMs = worstMs = sumHold = maxHold = sumDraw = maxDraw = 0.0;
     }
 }

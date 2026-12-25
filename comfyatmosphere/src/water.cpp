@@ -5440,13 +5440,33 @@ IDirect3DPixelShader9* WaterFlatShader(IDirect3DDevice9* dev, bool water)
     return shaders[i];
 }
 
+// The camera is under the water's surface (the map's water, a river or the sea): our pass draws nothing then, the
+// shader clips at the surface's plane, and the game's own surface seen from below is all there is.
+bool WaterCameraUnder()
+{
+    float cam[3], wz = 0.0f;
+    return ClientCamera(cam) && MapWaterHeight(cam[0], cam[1], wz) && cam[2] < wz;
+}
+
 bool WaterHidesGame()
 {
     const WaterSettings& w = g_cfg.water;
     if (!g_copyOk || !g_sceneOk || !WaterWanted() || w.surface <= 0.0f || w.swash <= 0.0f)
         return false;
-    float cam[3], wz = 0.0f;
-    return !(ClientCamera(cam) && MapWaterHeight(cam[0], cam[1], wz) && cam[2] < wz);
+    return !WaterCameraUnder();
+}
+
+// The local player is in the water (a river or the sea from the map, or a building's water such as Stormwind's
+// canals): the frame log starts by itself while swimming (comfyatmos.cpp, Present).
+bool WaterPlayerIn()
+{
+    float p[3];
+    if (!ClientPlayer(p))
+        return false;
+    float wz = 0.0f;
+    if (CityWaterAt(p[0], p[1], p[2], wz) || MapWaterHeight(p[0], p[1], wz))
+        return p[2] < wz - 0.15f && p[2] > wz - 3.0f;
+    return false;
 }
 
 IDirect3DTexture9* WaterUnderDepth()
