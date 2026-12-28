@@ -877,7 +877,7 @@ int SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsign
                     Log("spelltex: async copy: the system-memory copy could not be read back; hashing synchronously from now on");
                     return SpellTexIndexHashed(tex, hashOut);
                 }
-                if (idx < 0 && g_asyncVerify < 6)
+                if (idx < 0 && g_asyncVerify < 24)
                 {
                     // An async miss silences the spell light for that texture. Check the first few misses
                     // against the synchronous hash: if the table knows the texture after all, the copy
