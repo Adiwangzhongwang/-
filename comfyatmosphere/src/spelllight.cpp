@@ -803,8 +803,9 @@ namespace
         if (d.stride < 12 || !d.count)
             return;
         auto* dv = dev->lpVtbl;
-        D3DMATRIX world = {};
+        D3DMATRIX world = {}, view = {};
         dv->GetTransform(dev, D3DTS_WORLD, &world);
+        dv->GetTransform(dev, D3DTS_VIEW, &view);
         const void* verts = nullptr;
         void* locked = nullptr;
         const unsigned count = d.count;
@@ -844,6 +845,11 @@ namespace
                 for (int j = 0; j < 3; ++j)
                     p[j] = x * world.m[0][j] + y * world.m[1][j] + z * world.m[2][j] + world.m[3][j];
             }
+            // Hand the centroid on in view space, whatever the world matrix was: the camera is not known
+            // until the gather, and the gather resolves a view-space sight with the frame's inverse view.
+            float pv[3];
+            for (int j = 0; j < 3; ++j)
+                pv[j] = p[0] * view.m[0][j] + p[1] * view.m[1][j] + p[2] * view.m[2][j] + view.m[3][j];
             float col[3];
             signed char outSchool = static_cast<signed char>(school);
             bool tinted = false;
@@ -884,7 +890,7 @@ namespace
                     outSchool = -1;
                 }
             }
-            AddSight(outSchool, col, false, false, ident, p[0], p[1], p[2], 0.0f);
+            AddSight(outSchool, col, false, false, true, pv[0], pv[1], pv[2], 0.0f);
         }
         if (locked)
             d.vb->lpVtbl->Unlock(d.vb);

@@ -793,9 +793,14 @@ int SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsign
     if (!blocks || (w % 4) != 0 || (h % 4) != 0 || w < 4 || h < 4 || w > 4096 || h > 4096 ||
         !SizeInTable(w, h, fk))
     {
-        if (g_cache.size() > 8000)
-            g_cache.clear();
-        g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
+        auto neg = g_cache.find(key);
+        if (neg == g_cache.end() || neg->second.idx >= 0 || neg->second.w != w || neg->second.h != h ||
+            neg->second.fmt != fmt)
+        {
+            if (g_cache.size() > 8000)
+                g_cache.clear();
+            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
+        }
         return -1;
     }
     // 1) a copy in flight (or finished and waiting to be hashed)
