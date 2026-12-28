@@ -10,8 +10,12 @@ int  SpellTexIndex(IDirect3DBaseTexture9* tex);
 // Async index (spell light): the same answer, but a texture the cache does not know is first copied on the
 // GPU into a system-memory copy (UpdateTexture: queued, no wait) and hashed a couple of frames later by a
 // CPU read, so the frame never waits on the GPU. -2 until the copy is hashed. hashOut (may be null) gets
-// the top-mip FNV hash when known, also for a texture the spelltex table does not hold.
+// the top-mip FNV hash when known, also for a texture the spelltex table does not hold. If the copy cannot
+// be made or read, or its hash disagrees with the synchronous one, the lookup switches to the synchronous
+// cached SpellTexIndex for the rest of the session (v20.1: never a dead spell light).
 int  SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsigned long long* hashOut);
+// The synchronous lookup that also reports the top-mip hash it answered from (the async lookup's fallback).
+int  SpellTexIndexHashed(IDirect3DBaseTexture9* tex, unsigned long long* hashOut);
 // The client may have put another picture into the same texture object (a model draw's vertex count did
 // not match): drop the cached answer so the next SpellTexIndexAsync copies and hashes it afresh (throttled).
 void SpellTexForget(IDirect3DBaseTexture9* tex);
