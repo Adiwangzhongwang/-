@@ -16,6 +16,10 @@ name: build-comfyatmosphere-spellabove
 # Dials: [spelllight] enabled / intensity / hand / missile / beam / surface / reach / log.
 # Other spells follow on the same logic once these two are confirmed in game.
 #
+# v10 (2026-12-31): channels sent by class (channel:warlock / named single-channel spells), HD fireball
+# missile from its fire particles (static braziers dropped), purple_glow2 cast gate, 50 yd missile radius,
+# draw log with distance and the rejecting flag, cast state and night state logged.
+#
 # Usage:
 #   Actions -> build-comfyatmosphere-spellabove -> Run workflow
 #   Download the artifact comfyatmos-spellabove (comfyatmos.dll, comfyatmos.ini, ComfyAtmosphere/).
@@ -109,6 +113,31 @@ jobs:
           grep -n "ribbonblur1bea_purple" comfyatmosphere/src/spelllight.cpp
           grep -n "zap1b" comfyatmosphere/src/spelllight.cpp
           grep -n "CastNameFromArgs" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          # v10: channels by class, fire missile particles, purple_glow2 cast gate, diagnostics.
+          grep -n "kChannelWarlock" comfyatmosphere/src/spelllight.cpp
+          grep -n "kChannelOther" comfyatmosphere/src/spelllight.cpp
+          grep -n "kPurpleBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kManaBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kRedBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kDrainGlow" comfyatmosphere/src/spelllight.cpp
+          grep -n "kFireTrail" comfyatmosphere/src/spelllight.cpp
+          grep -n "kMissileRadius" comfyatmosphere/src/spelllight.cpp
+          grep -n "kStaticAfter" comfyatmosphere/src/spelllight.cpp
+          grep -n "FireSpotStatic" comfyatmosphere/src/spelllight.cpp
+          grep -n "t_vfx_fire_anim02_64" comfyatmosphere/src/spelllight.cpp
+          grep -n "breath24" comfyatmosphere/src/spelllight.cpp
+          grep -n "channel:warlock" comfyatmosphere/src/spelllight.cpp comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "ChannelCastName" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "cast state ->" comfyatmosphere/src/spelllight.cpp
+          grep -n "static drops" comfyatmosphere/src/spelllight.cpp
+          grep -n "dist=%.1f" comfyatmosphere/src/spelllight.cpp
+          grep -n "rule candidate rejected by" comfyatmosphere/src/spelllight.cpp
+          grep -n "AdjustViewSpace" comfyatmosphere/src/spelllight.cpp
+          grep -n 'purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer | kFixed | kCastShadow' comfyatmosphere/src/spelllight.cpp
+          grep -n "kPurpleBeam | kNearBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kManaBeam | kNearBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kRedBeam | kNearBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "kDrainGlow }" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
