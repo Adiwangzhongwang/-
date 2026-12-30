@@ -74,6 +74,8 @@ jobs:
           grep -n "spelllight: draw" comfyatmosphere/src/spelllight.cpp
           grep -n "SpellGeoVerts" comfyatmosphere/src/spellgeo.h comfyatmosphere/src/spellgeo.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "GeoVertsKnown" comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellTexFingerprint" comfyatmosphere/src/spelltex.h comfyatmosphere/src/spelltex.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "hash=0x%016llX" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
