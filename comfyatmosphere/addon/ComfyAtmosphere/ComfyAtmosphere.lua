@@ -3497,12 +3497,16 @@ local function MinimapButtonBuild()
 	MinimapButtonPlace();
 end
 
--- 技能光照 (spelllight v9): tell comfyatmos.dll which spell the local player is casting or channeling, through
--- the CVar comfyCast. The DLL logs each change ("--- player cast: <name> ---") and uses the name to tell apart
--- spells that share one hand texture (fire hand: Fireball / Pyroblast / Soul Fire; shockwave10: Shadow Bolt /
--- Frostbolt) and the SoulBeam beam (Drain Life / Drain Soul). SPELLCAST_START: arg1 = spell name;
--- SPELLCAST_CHANNEL_START: arg2 = spell name (Interface\FrameXML\CastingBarFrame.lua). v9: a channel keeps
--- its name through a SPELLCAST_STOP and is only cleared by SPELLCAST_CHANNEL_STOP / the other stop events.
+-- 技能光照 (spelllight v10): tell comfyatmos.dll which spell the local player is casting or channeling, through
+-- the CVar comfyCast. The DLL logs each change ("spelllight: cast state -> ... (comfyCast '...')") and uses
+-- the name to tell apart spells that share one hand texture (fire hand: Fireball / Pyroblast / Soul Fire;
+-- shockwave10: Shadow Bolt / Frostbolt) and the shared beams. SPELLCAST_START: arg1 = spell name.
+-- v10: this client's SPELLCAST_CHANNEL_START arg2 is the generic "正在引导" (not the spell's name), so a
+-- channel sends the class instead: "channel:warlock" for a warlock channeling at an enemy (the DLL tells
+-- Drain Life / Drain Soul / Drain Mana apart by the beam's texture), a friendly target for a warlock is
+-- Health Funnel, and a priest's Mind Flay / a mage's Arcane Missiles are named directly; every other
+-- channel is "channel:other". A channel keeps its name through a SPELLCAST_STOP and is only cleared by
+-- SPELLCAST_CHANNEL_STOP / the other stop events.
 local castFrame = CreateFrame("Frame");
 local castChanneling = false;
 local function CastNameFromArgs(a, b)
@@ -3513,6 +3517,34 @@ local function CastNameFromArgs(a, b)
 		return b;
 	end
 	return "";
+end
+-- v10: the player's class by its localized name (1.12's UnitClass returns the localized name only).
+local function PlayerClassIs(names)
+	local cls = UnitClass("player");
+	if type(cls) ~= "string" then
+		return false;
+	end
+	for _, n in ipairs(names) do
+		if cls == n then
+			return true;
+		end
+	end
+	return false;
+end
+local function ChannelCastName()
+	if PlayerClassIs({ "Warlock", "术士", "術士", "Hexenmeister", "Démoniste", "Brujo", "Чернокнижник", "흑마법사" }) then
+		if UnitExists("target") and UnitIsFriend("player", "target") then
+			return "Health Funnel";
+		end
+		return "channel:warlock";
+	end
+	if PlayerClassIs({ "Priest", "牧师", "牧師", "Priester", "Prêtre", "Sacerdote", "Жрец", "사제" }) then
+		return "Mind Flay";
+	end
+	if PlayerClassIs({ "Mage", "法师", "法師", "Magier", "Mago", "Маг", "마법사" }) then
+		return "Arcane Missiles";
+	end
+	return "channel:other";
 end
 castFrame:RegisterEvent("SPELLCAST_START");
 castFrame:RegisterEvent("SPELLCAST_STOP");
@@ -3529,7 +3561,7 @@ castFrame:SetScript("OnEvent", function()
 		SetCVar("comfyCast", CastNameFromArgs(arg1, arg2));
 	elseif event == "SPELLCAST_CHANNEL_START" then
 		castChanneling = true;
-		SetCVar("comfyCast", CastNameFromArgs(arg2, arg1));
+		SetCVar("comfyCast", ChannelCastName());
 	elseif event == "SPELLCAST_STOP" then
 		if not castChanneling then
 			SetCVar("comfyCast", "");
