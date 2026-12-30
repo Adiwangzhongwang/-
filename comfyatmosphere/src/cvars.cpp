@@ -112,8 +112,6 @@ namespace
                 kWaterSplit, kWaterSeaR, kWaterSeaG, kWaterSeaB, kWaterLakeR, kWaterLakeG, kWaterLakeB,
                 // Spell brightness at night (2026-12-25): [night] keepSpells, percent.
                 kNightKeepSpells,
-                // Spell lights (spelllight.cpp, 2026-12-30): [spellabove] light and its dials.
-                kSpellLight, kSpellLightGlow, kSpellLightSurface, kSpellLightReach, kSpellLightDayFull,
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -300,9 +298,6 @@ namespace
         "comfyWaterLakeB",
         // Spell brightness at night (2026-12-25): [night] keepSpells, as a percentage.
         "comfyNightKeepSpells",
-        // Spell lights (spelllight.cpp, 2026-12-30): [spellabove] light (checkbox), glow, surface, reach, day full.
-        "comfySpellLight", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach",
-        "comfySpellLightDayFull",
     };
 
     // The Debug View slider: one number for every effect's debug view, so a view is one move in the
@@ -606,11 +601,6 @@ namespace
         case kWaterLakeG:        snprintf(out, cap, "%d", static_cast<int>((s.water.lakeColour >> 8) & 0xFF)); break;
         case kWaterLakeB:        snprintf(out, cap, "%d", static_cast<int>(s.water.lakeColour & 0xFF)); break;
         case kNightKeepSpells:   snprintf(out, cap, "%.0f", s.night.keepSpells); break;   // percent already
-        case kSpellLight:        snprintf(out, cap, "%d", s.spellabove.light ? 1 : 0); break;
-        case kSpellLightGlow:    snprintf(out, cap, "%.0f", s.spellabove.lightGlow); break;
-        case kSpellLightSurface: snprintf(out, cap, "%.0f", s.spellabove.lightSurface); break;
-        case kSpellLightReach:   snprintf(out, cap, "%.0f", s.spellabove.lightReach); break;
-        case kSpellLightDayFull: snprintf(out, cap, "%.0f", s.spellabove.lightDayFull); break;
         }
     }
 
@@ -739,12 +729,6 @@ namespace
             s.night.keepSpells = Clamp(c[kNightKeepSpells].value, 0.0f, 100.0f);
             s.spellabove.enabled = s.night.keepSpells > 0.0f;
         }
-        // Spell lights (spelllight.cpp, 2026-12-30): the checkbox and the four dials of [spellabove].
-        if (c[kSpellLight].seen)        s.spellabove.light = c[kSpellLight].value != 0.0f;
-        if (c[kSpellLightGlow].seen)    s.spellabove.lightGlow = Clamp(c[kSpellLightGlow].value, 0.0f, 400.0f);
-        if (c[kSpellLightSurface].seen) s.spellabove.lightSurface = Clamp(c[kSpellLightSurface].value, 0.0f, 400.0f);
-        if (c[kSpellLightReach].seen)   s.spellabove.lightReach = Clamp(c[kSpellLightReach].value, 0.0f, 60.0f);
-        if (c[kSpellLightDayFull].seen) s.spellabove.lightDayFull = Clamp(c[kSpellLightDayFull].value, 1.0f, 100.0f);
         if (c[kMoonlight].seen)      s.night.tint     = Clamp(c[kMoonlight].value * 0.01f, 0.0f, 1.0f);
         if (c[kDaySaturation].seen)  s.colour.day     = Clamp(c[kDaySaturation].value, 0.0f, 200.0f);
         if (c[kNightSaturation].seen) s.colour.night  = Clamp(c[kNightSaturation].value, 0.0f, 200.0f);
