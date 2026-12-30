@@ -109,17 +109,20 @@ struct SpellAboveSettings
     int  maxDraws  = 256;
     int  maxModels = 256;
     int  probe     = 0;
-    // Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb (hand and missile),
-    // drawn through lampglow.cpp's fog glow and surface light passes.
-    bool  light        = true;    // on with spellabove; off = no spell lights
-    float lightGlow    = 20.0f;   // % brightness of their glow in the air
-    float lightSurface = 15.0f;   // % brightness of their light on the surfaces near them
-    float lightReach   = 10.0f;   // yards their light reaches (0 = each spell's own, 1..60)
-    // Their strength and reach by day follow the lamps' daytime light ([lamps] day, "Lamps by Day"): this
-    // is the value of that dial at which a spell's light is at full strength (its lightGlow / lightSurface /
-    // lightReach). Below it both dim and shrink in proportion; 0 puts them out. At night, and indoors as
-    // [lamps] indoors says, they are never more than full. 2026-12-22, the owner.
-    float lightDayFull = 29.0f;   // % of [lamps] day that counts as full strength (1..100)
+};
+
+// 3D lights for spell effects (spelllight.cpp): Shadow Bolt's hand and bolt glow, Drain Life's beam glow,
+// drawn by lampglow.cpp's light pass. [spelllight] section.
+struct SpellLightSettings
+{
+    bool  enabled   = true;
+    float intensity = 100.0f;   // overall strength of every spell light, percent
+    float hand      = 100.0f;   // share of the hand (precast) lights, percent
+    float missile   = 100.0f;   // share of the flying missile lights, percent
+    float beam      = 100.0f;   // share of the beam lights, percent
+    float surface   = 70.0f;    // share of the spell light that falls on nearby surfaces, percent
+    float reach     = 100.0f;   // reach of the spell lights, percent
+    bool  log       = false;    // log every rule match (the first of each is always logged)
 };
 
 // Colour saturation by day and by night (grade.cpp, 2026-10-05). Between the two by [night] dusk, dawn and
@@ -769,6 +772,7 @@ struct Settings
     SunSettings  sun;
     NightSettings night;
     SpellAboveSettings spellabove;
+    SpellLightSettings spelllight;
     ColourSettings colour;
     LighthouseSettings lighthouse;
     GrassSettings grass;
