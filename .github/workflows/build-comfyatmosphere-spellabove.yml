@@ -59,6 +59,7 @@ jobs:
           grep -n "SpellLightFrameBegin" comfyatmosphere/src/comfyatmos.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "SpellLightReset" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "LampDrawPoints" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "LampViewToCamRel" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "SpellAboveGeoOfVB" comfyatmosphere/src/spellabove.h comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "scolour" comfyatmosphere/src/lamps.h comfyatmosphere/src/lampglow.cpp
           # The two spells of v1.
