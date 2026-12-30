@@ -39,6 +39,19 @@
 // the flying bolt once it is away (the same model serves both). The table-named rules stay for other clients.
 // The 30 s stats line now tallies Shadow Bolt hand / missile and Drain Life beam.
 //
+// v5 (2026-12-31): the v4 test lit the bolt only at the instant it left the hand, lit a purple orb over a
+// Feared target's head, and missed the casting hand and the Drain Life beam. The v4 log showed why:
+//   - the client's ribbon renderer draws its vertices in VIEW space with an identity world matrix (the hand
+//     swirl came out 80 yards up in the sky, the beam 75 yards past the player); v4 took those numbers for
+//     world positions, so the hand light was never at the hand, the beam light was nowhere near the beam, and
+//     the missile light (the mean of its draws) was dragged away by the misplaced swirl once the bolt left
+//     the 3-yard hand radius. Fixed-function draws with an identity world matrix are now read in view space
+//     too (LampViewToCamRel) and the reading whose nearest vertex is nearer to the player is kept.
+//   - the 98-vertex skull model (skull / purple_glow / blue_glow2 / runefrost) is Fear's skull over the
+//     feared target, not Shadow Bolt's bolt; those rules are gone. Shadow Bolt's bolt is the 48-vertex
+//     0xFB45... model (kCore), and the trail puffs (purple_glow2 in world space) no longer move the missile
+//     light off the bolt: the kCore draws fix its place when they are there.
+//
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
 // spell's own colours: a glow colour for the air and a surface colour for the ground and bodies near it.
@@ -96,6 +109,7 @@ namespace
     constexpr unsigned kNearPlayer   = 1;   // the draw's centre must be within kHandRadius yards of the player
     constexpr unsigned kAfterFire    = 2;   // only while the fire1a2 hand particles were seen in the last kFireWindow s
     constexpr unsigned kRoleByPlayer = 4;   // hand while its centre is near the player, missile once it is away
+    constexpr unsigned kCore         = 8;   // the bolt itself: when one is drawn in a frame it fixes the missile light's place
     constexpr float    kHandRadius = 3.0f;
     constexpr double   kFireWindow = 0.5;
 
@@ -124,25 +138,24 @@ namespace
         // shockwave10 quads only while fire1a2 is also around and only right at the player; the flying bolt.
         { 0, kHand,    nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
         { 0, kHand,    nullptr, "shockwave10", 0ULL, 4, 4, 0, kNearPlayer | kAfterFire },
-        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
-        // This client (v4, read off the 2026-12-31 log): the bolt is a 98-vertex skinned mesh drawn with
-        // skull / purple_glow / blue_glow2 / runefrost; the casting hand's swirl and the bolt's trail are
-        // purple_glow2 fixed-function ribbons (4..144 vertices, 2 a step); a 32x32 texture outside the table
-        // (fingerprint 0xFB45...) on a 48-vertex model is the swirl's core. Near the player they are the hand,
-        // away from the player they are the flying bolt.
+        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // This client (v5, read off the 2026-12-31 logs): the casting hand's swirl and the bolt's trail are
+        // purple_glow2 ribbons (4..144 vertices, 2 a step; the swirl is drawn in view space, the trail quads
+        // in world space), and the bolt itself is a 48-vertex model with a 32x32 texture outside the table
+        // (fingerprint 0xFB45..., 16 vertices drawn). Near the player they are the hand, away the bolt; the
+        // bolt's own draws (kCore) fix the missile light's place when they are there, so the trail puffs
+        // spread along the whole path do not drag it back to the middle of the trail.
+        // (The 98-vertex skull model drawn with skull / purple_glow / blue_glow2 / runefrost is NOT Shadow
+        // Bolt: v4 matched it and lit a purple orb over a Feared target's head. It is Fear's skull.)
         { 0, kHand,    nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
-        { 0, kHand,    nullptr, "purple_glow",  0ULL, 0, 0, 98, kRoleByPlayer },
-        { 0, kHand,    nullptr, "blue_glow2",   0ULL, 0, 0, 98, kRoleByPlayer },
-        { 0, kHand,    nullptr, "skull",        0ULL, 0, 0, 98, kRoleByPlayer },
-        { 0, kHand,    nullptr, "runefrost",    0ULL, 0, 0, 98, kRoleByPlayer },
-        { 0, kHand,    nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 0, kRoleByPlayer },
+        { 0, kHand,    nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
         // --- Drain Life ---
         // Other clients: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
         { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
         { 1, kBeam,    nullptr, "ribbonne1", 0ULL, 0, 0, 0, 0 },
-        // This client: the beam is a fixed-function ribbon (2 vertices a step, 6..26 vertices) with a 256x64
-        // texture outside the table (fingerprint 0x3AEF...), and a 128x128 glow (fingerprint 0x20EE...) at
-        // its ends.
+        // This client: the beam is a fixed-function ribbon (2 vertices a step, 6..26 vertices, drawn in view
+        // space) with a 256x64 texture outside the table (fingerprint 0x3AEF...), and a 128x128 glow
+        // (fingerprint 0x20EE...) at its ends.
         { 1, kBeam,    nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, 0 },
         { 1, kBeam,    nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, 0 },
     };
@@ -216,6 +229,8 @@ namespace
         unsigned frame = 0;
         float    sx = 0.0f, sy = 0.0f, sz = 0.0f;   // hand / missile: sum of the draws' centres
         int      sn = 0;
+        float    csx = 0.0f, csy = 0.0f, csz = 0.0f;   // missile: the kCore draws' centres only
+        int      csn = 0;
         float    fa[3] = {}, fb[3] = {};            // beam: the farthest pair so far this frame
         float    fbest = -1.0f;
     };
@@ -242,6 +257,18 @@ namespace
     }
 
     float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+
+    bool NearIdentity(const D3DMATRIX& m)
+    {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+            {
+                const float want = r == c ? 1.0f : 0.0f;
+                if (fabsf(m.m[r][c] - want) > 1e-4f)
+                    return false;
+            }
+        return true;
+    }
 
     // --- diagnostics (v2) ---------------------------------------------------------------------------
     unsigned g_nAdd = 0;                 // additive draws that passed the gate
@@ -454,6 +481,57 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return;
     }
 
+    // The camera and the player: needed to place fixed-function draws and to pick their role.
+    float cam[3];
+    const bool haveCam = ClientCamera(cam);
+    float player[3];
+    const bool havePlayer = ClientPlayer(player, nullptr);
+
+    // Fixed-function draws with an identity world matrix may be in view space: the client's ribbon renderer
+    // builds its vertices in camera space (the Shadow Bolt hand swirl, the Drain Life beam), while its
+    // particle quads are in camera-relative world space. Try the view-space reading and keep it when its
+    // nearest vertex is nearer to the player than the world-space reading's (a spell effect starts at its
+    // caster). v4 took the view-space numbers for world positions: the hand swirl landed 80 yards up in the
+    // sky, the beam 75 yards past the player, and the missile light (their mean) vanished after launch.
+    bool viewSpace = false;
+    if (!hadVs && NearIdentity(world) && haveCam && havePlayer)
+    {
+        float vp[kMaxPts * 3];
+        bool okv = true;
+        for (int i = 0; i < np && okv; ++i)
+        {
+            float o[3];
+            okv = LampViewToCamRel(&pts[i * 3], o);
+            if (okv)
+            {
+                vp[i * 3] = o[0];
+                vp[i * 3 + 1] = o[1];
+                vp[i * 3 + 2] = o[2];
+            }
+        }
+        if (okv)
+        {
+            auto nearest = [&](const float* p) -> float
+            {
+                float best = 1e30f;
+                for (int i = 0; i < np; ++i)
+                {
+                    const float dx = p[i * 3] + cam[0] - player[0], dy = p[i * 3 + 1] + cam[1] - player[1],
+                                dz = p[i * 3 + 2] + cam[2] - player[2];
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best)
+                        best = d2;
+                }
+                return best;
+            };
+            if (nearest(vp) < nearest(pts))
+            {
+                memcpy(pts, vp, sizeof(float) * 3 * np);
+                viewSpace = true;
+            }
+        }
+    }
+
     // The draw's own centre (camera-relative).
     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
     for (int i = 0; i < np; ++i)
@@ -466,10 +544,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     cy /= static_cast<float>(np);
     cz /= static_cast<float>(np);
 
-    float cam[3];
-    const bool haveCam = ClientCamera(cam);
-    float player[3];
-    const bool havePlayer = ClientPlayer(player, nullptr);
     float distPlayer = -1.0f;
     if (haveCam && havePlayer)
     {
@@ -520,11 +594,11 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (!g_ruleLogged[rule])
     {
         g_ruleLogged[rule] = true;
-        Log("spelllight: %s %s matched by %s (geo %s, tex %s, hash 0x%016llX): %u verts, %d points read, %s draw, "
+        Log("spelllight: %s %s matched by %s (geo %s, tex %s, hash 0x%016llX): %u verts, %d points read, %s draw%s, "
             "%.1f yd from the player",
             S.name, roleName, R.geoIdx >= 0 && geo == R.geoIdx ? "model" : R.hash ? "texture fingerprint" : "texture",
             geo >= 0 ? SpellGeoName(geo) : "-", ti >= 0 ? SpellTexName(ti) : "-", fp, nv, np,
-            hadVs ? "shader" : "fixed-function", distPlayer);
+            hadVs ? "shader" : "fixed-function", viewSpace ? " (view space)" : "", distPlayer);
     }
     else if (g_cfg.spelllight.log)
     {
@@ -532,8 +606,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (now - lastLog > 0.5)
         {
             lastLog = now;
-            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f), %.1f yd from the player",
-                S.name, roleName, nv, np, cx, cy, cz, distPlayer);
+            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f), %.1f yd from the player%s",
+                S.name, roleName, nv, np, cx, cy, cz, distPlayer, viewSpace ? " (view space)" : "");
         }
     }
     if (!haveCam)
@@ -557,6 +631,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         L->frame = g_frameNo;
         L->sx = L->sy = L->sz = 0.0f;
         L->sn = 0;
+        L->csx = L->csy = L->csz = 0.0f;
+        L->csn = 0;
         L->fbest = -1.0f;
     }
 
@@ -591,14 +667,26 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     else
     {
-        // The mean centre of every matched draw of this frame (a hand is many small particle quads).
+        // The mean centre of every matched draw of this frame (a hand is many small particle quads). The
+        // bolt's own draws (kCore) win over the trail puffs spread along its whole path when there are any.
         L->sx += cx + cam[0];
         L->sy += cy + cam[1];
         L->sz += cz + cam[2];
         ++L->sn;
-        L->pos[0] = L->sx / static_cast<float>(L->sn);
-        L->pos[1] = L->sy / static_cast<float>(L->sn);
-        L->pos[2] = L->sz / static_cast<float>(L->sn);
+        if (R.flags & kCore)
+        {
+            L->csx += cx + cam[0];
+            L->csy += cy + cam[1];
+            L->csz += cz + cam[2];
+            ++L->csn;
+        }
+        const float* px = L->csn > 0 ? &L->csx : &L->sx;
+        const float* py = L->csn > 0 ? &L->csy : &L->sy;
+        const float* pz = L->csn > 0 ? &L->csz : &L->sz;
+        const float pn = static_cast<float>(L->csn > 0 ? L->csn : L->sn);
+        L->pos[0] = *px / pn;
+        L->pos[1] = *py / pn;
+        L->pos[2] = *pz / pn;
         L->beam = false;
     }
 }
