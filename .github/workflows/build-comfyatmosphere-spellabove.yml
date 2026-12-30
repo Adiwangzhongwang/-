@@ -72,6 +72,8 @@ jobs:
           grep -n "SpellTexStats" comfyatmosphere/src/spelllight.cpp
           grep -n "spelllight: 30 s" comfyatmosphere/src/spelllight.cpp
           grep -n "spelllight: draw" comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellGeoVerts" comfyatmosphere/src/spellgeo.h comfyatmosphere/src/spellgeo.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "GeoVertsKnown" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
