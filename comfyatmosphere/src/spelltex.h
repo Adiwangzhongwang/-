@@ -13,6 +13,7 @@ int  SpellTexRecheck(IDirect3DBaseTexture9* tex);
 unsigned long long SpellTexObjectKey(IDirect3DBaseTexture9* tex);   // the texture object's own id (0 if none)
 bool SpellTexAnyVerts(unsigned verts);                       // a spell view has this vertex count (cheap pre-check)
 void SpellTexFrame();                                         // once a world frame: resets the hash budget
+void SpellTexReset();                                         // forget every cached texture (the DeBUG button)
 // calls, hits, locks, failed locks, budget skips, forced re-hashes; ms in LockRect
 void SpellTexStats(unsigned out[6], double* ms);
 bool SpellTexVertsMatch(int index, unsigned verts);   // one of the spell views using that texture has this many vertices

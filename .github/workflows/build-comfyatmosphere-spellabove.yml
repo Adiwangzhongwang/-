@@ -1,17 +1,19 @@
 name: build-comfyatmosphere-spellabove
 
-# Builds the modified ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere v0.17.1-alpha)
-# from the source tree committed in comfyatmosphere/.
+# Builds the modified ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere, the
+# 2026-12-26 source, commit 573aa2b) from the source tree committed in comfyatmosphere/.
 #
-# Baseline (2026-12-23, the owner's "eee" build): the v17 source tree (spellabove.cpp / spelltex.cpp /
-# spellgeo.cpp / spelllight.cpp) with the comfySpellLight* controls ([spellabove] light, lightGlow,
-# lightSurface, lightReach, lightDayFull).
-# On top of it (2026-12-30, 技能 3D 光照): named skills in spelllight.cpp —
+# Baseline: the 573aa2b tree as it came from the owner's zip, untouched in its own features —
+#   [general] spellsOnTop (spells.cpp: the held additive draws drawn after the sun shadows, the fog
+#   and the night's darkness) and [night] keepSpells (spellabove.cpp: the spell layer over the night).
+# On top of it (2026-12-30, 技能 3D 光照): the spell lights of the 2026-12-23 "eee" build ported onto
+# this tree (spelllight.cpp, the [spellabove] light / lightGlow / lightSurface / lightReach /
+# lightDayFull dials, the comfySpellLight* CVars and the addon's 技能光照 sliders), with named skills:
 #   Shadow Bolt  casting hand (shockwave10 4-vertex quads + fire1a2 particles) and flying bolt
 #                (DeathCoil_Missile, 98 vertices): 主色 #944DFF + 核心高光 #D4B8FF
 #   Drain Life   channeled beam (LifeDrain_Missile, 26 vertices; or a fixed-function ribbon) sampled along
 #                the segment: 主色 #5CFF6E
-# Every other spell keeps the v17 family lights.
+# Every other spell keeps the eee build's family lights.
 #
 # Usage:
 #   Actions -> build-comfyatmosphere-spellabove -> Run workflow
@@ -32,18 +34,23 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@v4
 
-      - name: Verify the spell-layer source is present
+      - name: Verify the source is present
         shell: bash
         run: |
           set -e
+          # The 573aa2b baseline, its own spell systems intact.
+          test -f comfyatmosphere/src/spells.cpp
           test -f comfyatmosphere/src/spellabove.cpp
           test -f comfyatmosphere/src/spelltex.cpp
           test -f comfyatmosphere/src/spellgeo.cpp
           test -f comfyatmosphere/src/spelllight.cpp
+          grep -n "spells.cpp" comfyatmosphere/CMakeLists.txt
           grep -n "spellabove.cpp" comfyatmosphere/CMakeLists.txt
           grep -n "spelllight.cpp" comfyatmosphere/CMakeLists.txt
-          test ! -f comfyatmosphere/src/spells.cpp
-          # The v17 spell lights and the "eee" build's CVar controls.
+          grep -n "spellsOnTop" comfyatmosphere/comfyatmos.ini
+          grep -n "spellsOnTop" comfyatmosphere/src/config.h
+          grep -n "keepSpells" comfyatmosphere/comfyatmos.ini
+          # The spell lights and the "eee" build's CVar controls.
           grep -n "lightGlow" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/comfyatmos.ini
           grep -n "comfySpellLight" comfyatmosphere/src/cvars.cpp
           grep -n "comfySpellLightGlow" comfyatmosphere/src/cvars.cpp
@@ -54,7 +61,7 @@ jobs:
           grep -n "comfySpellLightSurface" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           grep -n "comfySpellLightReach" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           grep -n "comfySpellLightDayFull" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "enabled   = 1" comfyatmosphere/comfyatmos.ini
+          grep -n "LampGlowDayScale" comfyatmosphere/src/lampglow.h comfyatmosphere/src/lampglow.cpp
           # The named skills (2026-12-30): Shadow Bolt hand + bolt, Drain Life beam.
           grep -n "kShadowHandModelTex" comfyatmosphere/src/spelllight.cpp
           grep -n "IsDrainBeamTex" comfyatmosphere/src/spelllight.cpp
@@ -64,6 +71,7 @@ jobs:
           grep -n "coreCol" comfyatmosphere/src/spelllight.cpp
           grep -n "SpellLightNoteModel" comfyatmosphere/src/spellabove.cpp
           grep -n "SpellLightNoteModel" comfyatmosphere/src/spelllight.h
+          grep -n "SpellLightWantsVerts" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)

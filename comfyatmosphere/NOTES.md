@@ -3767,6 +3767,105 @@ are drawn whole before the UI again, and spells in caves and shade are darkened 
 start from 7a6dc5f and a burst of shots at the fountain with Debug View 0: a probe logs one frame, and the blink is
 not in every frame.
 
+**In this fork (2026-12-25): the spells held again, with the dynamic buffers copied.** `spells.cpp` comes back as
+the author left it at 7a6dc5f, and the night's darkness (LampGlowDraw, with the sun shadows and the fog's shade) is
+drawn at the world's end before the held draws, so a spell is not darkened at night or in shade. First test in game
+(commit fab0489): every spell came out bright at night, and the night brightness slider did nothing to them; only
+Consecration's ground texture still flickered.
+
+The flicker is the dynamic buffers: the client draws Consecration's decal from a dynamic vertex buffer and rewrites
+that buffer later in the frame. Before such a write the held draws were drawn at once (the lock hooks), so on the
+frames whose write came before the world's end the decal went in before the shade and came out dim, on the others
+after it and bright. Now a held draw that reads a dynamic vertex or index buffer (D3DUSAGE_DYNAMIC) has its vertices
+and indices copied at the hold (PrepareBufferDraw: Lock READONLY, indices less minIndex) and is drawn back as an UP
+draw, so it never reads the client's buffer again and always waits for the world's end. A draw from static buffers
+only (most glows and models) keeps reading them: those are not rewritten in the frame, and a lock on them can cost
+a wait for the GPU. A draw with more than one stream, or whose lock fails, also keeps reading its buffers and is
+drawn before any write to them, as before.
+
+**The UP stride (second test, commit c724568).** The first copy build drew every copied indexed draw with stride 0
+(`Held::stride` was set only for the non-indexed copy), so DrawIndexedPrimitiveUP read every vertex at one address
+and every copied spell vanished: Consecration, the classes' effects, the login screen's two braziers. `h.stride` is
+now set for both, and the copies are only prepared once per draw (the stream and index buffer looked up once, not
+twice as in that build).
+
+**Frame drops at the fountain and while swimming (second test).** The busy Stormwind square: 253 held draws a frame
+on average, 512 at most (the list's cap, `kMaxHeld`), 74 fps, our CPU 4.66 ms a frame to hold and 0.95 ms to draw
+back; the quiet frames held 20 to 60 draws at 120 to 140 fps. The 30 s line now gives the frame rate, the frames
+over 25 ms, the held and not-held counts, and our CPU split into hold, copy and draw (average and most), to show how
+much of a drop is the hold's own cost and whether the copy is the expensive part of it.
+
+The 30 s line: `spells: 30 s: N frames, F fps on average, S over 25 ms (the worst W ms); H with held draws (at most
+M a frame), T held (U not held), C with vertices and indices copied (B KB, at most K KB a draw), X drawn at the
+world's end, Y drawn early; our CPU a frame A ms to hold (at most B; copying P, at most Q), D ms to draw (at most E)`.
+
+**Frame drops while casting, swimming and in empty places (third test, commit c6a7732).** The owner: the spells are
+back and the fountain no longer flickers, but a spell cast drops the frame rate, swimming drops it, and sometimes
+even an empty place does. The 30 s lines of that run: in the busiest window 96.8 fps on average with 71 frames over
+25 ms, 94 held draws a frame (62 copied), our CPU 3.67 ms a frame to hold, 3.53 ms of it copying; in a quiet window
+142 fps, 21 held draws a frame, 0.81 ms to hold, 0.77 ms copying. So the state block capture is cheap (about 1.5
+microseconds a draw); the copy is the cost, 57 to 70 microseconds a copied draw, and up to 15.9 ms in one frame.
+The vertices are read out of the client's mapped dynamic buffers, which the driver makes for the GPU to read and
+the CPU reads slowly, so the bytes copied are what costs. Two things made it far more bytes than needed: each held
+draw's vectors were made and freed every frame (an allocation per draw), and an indexed draw copied the client's
+whole min vertex index count, which can cover far more of the buffer than the indices reach.
+
+Now (2026-12-25, third test): the held slots are kept from frame to frame and only cleared (the copies keep their
+room: no allocation once a size has been seen); an indexed draw's indices are read first and the vertices copied
+only for the range its indices really reach, the indices rebased to 0 (min vertex index 0); a write to a held
+draw's buffer is checked against a list of the buffers the reference draws read (`g_bufRefs`), not every held draw;
+and the 30 s line adds the bytes copied (`%llu KB, at most %llu KB a draw`) and a one-time `spells: first copied
+draw:` line with the vertex count, the client's count and the bytes.
+
+**Back to the author's way, no copies (fourth test).** The owner: no frame cost at all, raids would stutter; the
+author's scheme (the first spellontop build, 96ea874) does not drop frames when a spell is cast. So the copies and
+the slot pool are gone: `spells.cpp` is the first build again, with one change kept (the list of buffers the held
+draws read, `g_bufRefs`, so a lock checks the list and not every held draw) and the 30 s line (now without the copy
+fields, with the frames that drew held draws early). A held draw reads the client's buffers when it is drawn back
+and is drawn early before a write to one of them: Consecration's decal will flicker again on the frames whose
+write comes before the world's end, and a write while many draws are held draws them all there; that is the
+author's trade, taken for the frame cost. The CPU a held draw: one state block capture and five buffer lookups to
+hold (the author's 2.5 microseconds), one Apply and one call to draw back (7.4).
+
+**The fountain blinked again, and why (fifth test).** The owner: the fountain in Stormwind's trade district still
+flashed white and dark frame by frame, and swimming still dropped frames. The fountain's water is a building's
+liquid (`kCityWater`, Stormwind.wmo's MLIQ, texture 6BAA8170, its colour read as 0.00 0.00 0.00): our pass draws it
+(`WaterFlush`) and hides the game's own draw. Our pass is not drawn at the water draw itself: the chunks wait in
+`g_pending` and `WaterFlush` draws them all at the first draw after them that is not water (or at the world's end).
+The fountain's spray is a fixed-function additive particle drawn before the water in the client's frame. In the old
+order it was drawn before the game's water, and the water blended over it (the basin steady at 145 to 147, the
+upstream measurement). Held, it waited for the world's end, after our water pass: over the water, the basin 176 to
+182 in most frames. On the frames that flushed held draws early before a write to a dynamic buffer, the spray was
+drawn before our water pass and the basin stayed 145: the blink. `FlushSpells(dev, kSpellsWater)` is now called
+before `WaterBeforeDraw` at each water draw: a held draw was held only while no chunk was pending (a pending chunk
+is flushed before any draw that is not water), so every held draw at that point was made before this water and is
+drawn before our pass, under the water as under the game's water before; a held draw made after the water waits for
+the world's end or the next water batch, over it, again as in the client's order. With the camera under the water
+our pass draws nothing and the game's water is drawn right after, so the same flush puts them under it as well. The
+30 s line adds the draws drawn before a water draw (`%u before a water draw (%u times)`), the frame text too.
+
+Swimming: the frame log never came from the addon's command (`/atmos framelog`), so the mod now starts it by
+itself: a 12 s frame log, at most once a minute, while the player is in the water (`WaterPlayerIn`: the map's water
+or a building's water, the player 0.15 to 3 yards under its surface), with a `framelog: swimming at (x y z)` line.
+Its `framelog:` lines give the water's CPU and GPU time (`the water on the GPU a frame: X ms for its copies and the
+wet sand, Y ms from its first chunk to the world's end`), which is what the next step needs.
+
+**Swimming, measured (fifth test).** The fountain's flush ran: `spells: 30 s` lines show every early draw of the
+fountain's frames `before a water draw` (2024, 4011 and 5801 of them in three windows) and none other, so a held
+draw made before the water stays under it on every frame. Swimming, two 12 s frame logs in Stormwind's canals
+(109.5 and 134.3 fps, slowest 1% 11.5 and 12.2 ms, worst 13.9 and 21.2 ms, no frame over 25 ms): the GPU's whole
+frame 7.13 and 8.81 ms, our GPU 1.70 and 1.71 ms (sun shadows 1.10 and 1.20, shadow maps 0.14 and 0.13, the rest
+under 0.3), the water on the GPU 1.07 and 0.99 ms for its copies and the wet sand and 2.94 and 4.78 ms from its
+first chunk to the world's end with the client's own draws in that span. The water's CPU 0.06 ms. So the water
+is the largest cost while swimming, and the two numbers do not say which part of it: the span holds the client's
+draws among ours. The frame log now splits our water's GPU time into the depth copy, the screen copies, the wet
+sand pass, the classifying and sand passes, the surface and the bodies (`framelog: the water's own GPU a frame:`),
+with the same timestamps as the rest (a section begun twice in a frame is timed once: the water's passes run
+again at a later batch of chunks). And the camera under the water's surface now skips our water altogether: the
+shader clips every pixel there and the game's own water is left to be drawn (`WaterHidesGame`), so `WaterBeforeDraw`
+makes none of its copies and `WaterAfterDraw` queues no chunk (a building's water is still noted, for the player's
+place and the ripples). The next log says where to cut.
+
 ## Game Glow: the game's Full Screen Glow, turned down (2026-10-13, the owner)
 
 "The full screen glow is quite bright." With Full Screen Glow on, the client draws three passes after the world
@@ -4222,3 +4321,33 @@ to Booty Bay. Three causes, found in this order.
 
 Tried on the way and left out: Leaves off, Shadow Softness 2 and `modelGap` 0.6 changed nothing. Not measured yet: the
 frame time while a ship sails near, and whether the hull, now a model while it moves, takes the foam round objects.
+
+**The fountain blinked again: the client's fixed-function water (2026-12-26, the owner).** The owner: the fountain
+in Stormwind's trade district still flashed white and dark frame by frame, and the night before the probe had shown
+why the fifth test's fix did nothing here. In the test client the fountain's water is not the shader water of that
+test: `kCityWater` never fired (`water: 0 draws`, `the depth copy failed`), and no `a building's liquid` line was
+ever logged. The water is drawn fixed-function: vertex format 0x152, 200 triangles a chunk (396 to 400 vertices),
+no pixel shader, blended src alpha / one minus src alpha, depth writes off, texture 4689A168 64x64 whose average
+colour is yellow (1.00 0.99 0.50: the blue is the vertices' diffuse colour). `WaterTextureIsWater` rejects it (red
+over blue is lava, in its rule) and `WaterKind` returned at "no pixel shader" before it was asked.
+
+The probe of 4fb2d7f (one frame at the fountain, 3415 draws): 228 additive draws held and drawn once at the world's
+end (draw 3415). The client draws 30 water chunks (texture 4689A168) and, between them, the fountain's additive
+draws (the spray: fixed-function 0x152 dst ONE, fvf 0x142 particles, and the 96-primitive ribbon) plus the lamps'
+glows. Held to the world's end they were drawn over the water (basin mean 58.5); on the frames whose write to a
+dynamic buffer flushed the held list early, before the water chunks, they were drawn under the water (38.5). That is
+the blink.
+
+Now `WaterKind` has a fourth kind, `kClientWater`: a fixed-function draw (no pixel shader), vertex format 0x152, 64
+vertices or more, blended with a destination that is not ONE (so the lamps' additive glows of the same format, dst
+ONE, are still held as spells), depth writes off. The texture's colour is not asked (the water's is yellow). The
+client keeps drawing this water: our pass's shaders are for the client's shader water. But before it
+`FlushSpells(dev, kSpellsWater)` draws the held draws, in the client's order, under the water, so the spray is
+under it on every frame as it was before the hold, and a held draw made after the water still waits for the world's
+end. Measured in the game (commit c1d056b): 80 samples over 1.6 s of the basin's mean brightness 38.5 to 39.3
+(before: 38.5 to 59.1, dropping on one frame in four to ten); the probe frame: 207 held, 181 drawn before a water
+draw in 8 flushes, 26 at the world's end; the 30 s line at the fountain 131.8 fps against 132.2 before, our CPU
+0.22 ms to hold and 0.53 ms to draw a frame. At the fountain the held draws are now drawn early and shaded again,
+the old order's look, as in the fifth test; away from water they wait for the world's end as before. The probe
+lines of 4fb2d7f (the blended draws over the world, the held draws and each flush with their draw numbers) stay,
+only while a probe runs. `TextureColour` also reads the 16-bit formats with alpha (A4R4G4B4, A1R5G5B5, X1R5G5B5).

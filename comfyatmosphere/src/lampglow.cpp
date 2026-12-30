@@ -398,6 +398,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 }
 
+// The lamps' own part: the glow and their light on surfaces.
 // The spell lights follow the lamps' daytime strength (2026-12-22, the owner): DayScale, the same share the
 // lamps' own glow and surface light get ([lamps] day by day, 1 at night, [lamps] indoors inside a building).
 float LampGlowDayScale()
@@ -405,7 +406,6 @@ float LampGlowDayScale()
     return DayScale();
 }
 
-// The lamps' own part: the glow and their light on surfaces.
 static bool LampsOn()
 {
     const LampSettings& l = g_cfg.lamps;

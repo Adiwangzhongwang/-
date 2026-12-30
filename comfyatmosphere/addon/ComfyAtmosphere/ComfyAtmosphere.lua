@@ -546,9 +546,8 @@ local ENTRIES = {
 		cvar = "comfySpellLight",
 	},
 	{
-		-- Spell lights (spelllight.cpp; the controls of the 2026-12-23 "eee" build): [spellabove] lightGlow as
-		-- a percentage, the brightness of the glow in the air around the orb. Only usable while "技能光照"
-		-- is ticked.
+		-- Spell lights (spelllight.cpp): [spellabove] lightGlow as a percentage, the brightness of the glow
+		-- in the air around the orb. Only usable while "技能光照" is ticked.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT_GLOW",
 		desc = "技能光晕在空中的亮度（百分比）。只在勾选“技能光照”后可以调整。",
 		type = "slider",

@@ -1,11 +1,22 @@
 Build source for GitHub Actions workflow build-comfyatmosphere-spellabove
 Workflow: .github/workflows/build-comfyatmosphere-spellabove.yml (workflow_dispatch)
-Base: aloofbit/comfyatmosphere tag v0.17.1-alpha + this fork's clean-tree fixes (run 51590725689)
-Change: dual-channel night post-process (World + Emissive spell layer)
-  - Night Darkness still multiplies only the world buffer W.
-  - Recognized additive spell draws go to an off-screen emissive layer E at night.
-  - E is depth-tested against the world depth and added back after the night pass / grade.
-  - [night] keepSpells (0..100, default 100), CVar comfyNightKeepSpells,
-    addon slider "夜间技能亮度" under Sky/Night.
+Base: the 2026-12-26 aloofbit/comfyatmosphere source (commit 573aa2b), unchanged in its own features:
+  - [general] spellsOnTop (spells.cpp): the game's additive draws held and drawn after the sun shadows,
+    the fog and the night's darkness
+  - [night] keepSpells (spellabove.cpp): the spell layer over the night, its own [spellabove] switches
+Change (2026-12-30, 技能 3D 光照): the spell lights of the 2026-12-23 "eee" build (v17's spelllight.cpp)
+ported onto this tree:
+  - spelllight.cpp/.h (new): a glowing 3D point light at a spell's orb (hand and missile), drawn through
+    lampglow.cpp's fog glow and surface light passes; six spell families as in eee, plus named skills:
+      Shadow Bolt  casting hand (shockwave10 4-vertex quads + fire1a2 particles) and flying bolt
+                   (DeathCoil_Missile, 98 vertices): 主色 #944DFF + 核心高光 #D4B8FF
+      Drain Life   channeled beam (LifeDrain_Missile, 26 vertices; or a fixed-function ribbon) sampled
+                   along the segment: 主色 #5CFF6E
+  - spellabove.cpp: notes the spell lights in CaptureDraw (VS constants + the draw's vertices)
+  - lampglow.cpp/.h, lamps.h: LampGlowDayScale(), SpellLightGather, L.spell gains and soft N.L
+  - config.h/.cpp: [spellabove] light, lightGlow, lightSurface, lightReach, lightDayFull
+  - cvars.cpp: comfySpellLight, comfySpellLightGlow, comfySpellLightSurface, comfySpellLightReach,
+    comfySpellLightDayFull; addon sliders 技能光照 / 技能光照强度 / 技能光照地面亮度 / 技能光照距离 /
+    技能光照白天阈值
 Artifact: comfyatmos-spellabove.zip (comfyatmos.dll, comfyatmos.ini, ComfyAtmosphere/)
 Build: cmake -S . -B build -A Win32 && cmake --build build --config Release

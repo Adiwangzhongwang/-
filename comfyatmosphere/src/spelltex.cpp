@@ -502,6 +502,11 @@ namespace
     // count does not match the cached texture, throttled per object and bounded by the same lock budget.
     constexpr double kRecheckSec = 0.25;      // a forced re-hash of one object at most this often
     constexpr double kTtlSec     = 1.0;       // an accepted entry is re-hashed at most this often
+    // v19: the TTL re-hash is off. Every re-hash is a LockRect on a default-pool texture (a full GPU
+    // readback and sync); with an AOE field's many spell textures live it fired several times a second,
+    // each a frame hitch. SpellTexRecheck (a vertex count mismatch) remains the backstop for a texture
+    // object the client reused for another picture; on = the old periodic re-hash, for debugging only.
+    constexpr bool   kTtlRehash  = false;
     unsigned g_texRehashes = 0;               // re-hashes of accepted entries (SpellTexStats out[5])
 
     // Cost guard (v8.4): LockRect on a texture the GPU is using makes the driver copy it back and wait. Each
@@ -661,7 +666,7 @@ int SpellTexIndex(IDirect3DBaseTexture9* tex)
             // v15 (plan B): an accepted entry is re-hashed after kTtlSec, in case the client replaced the
             // picture in this object (same size and format) without us seeing the write. Bounded by the
             // same lock budget as any first hash; if deferred, the cached answer stands for this frame.
-            if (Now() - it->second.checked >= kTtlSec)
+            if (kTtlRehash && Now() - it->second.checked >= kTtlSec)
             {
                 const int again = HashTex(t, w, h, fmt, key);   // may rehash g_cache; `it` not used after
                 if (again != -2)
@@ -713,6 +718,17 @@ int SpellTexRecheck(IDirect3DBaseTexture9* tex)
 
 void SpellTexFrame()
 {
+    g_texFrameMs = 0.0;
+}
+
+// The DeBUG button (/atmos spellfix): drop every cached answer, negative entries included, so every spell
+// texture is hashed afresh on its next draw. A texture the client reused for another picture (or one that
+// was refused while the lock budget was spent or the texture was busy) is recognised again at once.
+void SpellTexReset()
+{
+    g_cache.clear();
+    g_texCalls = g_texHits = g_texLocks = g_texFails = g_texSkips = g_texRehashes = 0;
+    g_texLockMs = 0.0;
     g_texFrameMs = 0.0;
 }
 

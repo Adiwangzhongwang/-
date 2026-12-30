@@ -1,7 +1,9 @@
 // spelllight: a glowing point light at a spell's orb. See spelllight.h.
 //
 // Baseline (2026-12-23, the owner's "eee" build): v17's spelllight with the comfySpellLight* controls
-// (cvars.cpp). On top of it, 2026-12-30 (技能 3D 光照), named skills:
+// (cvars.cpp), ported onto the 2026-12-26 573aa2b tree (spells.cpp / spellsOnTop and spellabove.cpp's
+// spell layer kept as they are; noted from spellabove.cpp's CaptureDraw). On top of it, 2026-12-30
+// (技能 3D 光照), named skills:
 //   Shadow Bolt  the casting hand (Shadow_Precast_*_Hand: shockwave10 4-vertex quads drawn with a vertex
 //                shader out of a 145-vertex buffer, and fire1a2 particles) and the flying bolt
 //                (DeathCoil_Missile, 98 vertices) in 主色 #944DFF with a 核心高光 #D4B8FF light at the
@@ -504,6 +506,17 @@ void SpellLightFrameBegin()
 {
     g_nSight = 0;
     g_nBeam = 0;
+}
+
+bool SpellLightWantsVerts(int texIndex, unsigned verts, unsigned drawVerts, bool model)
+{
+    if (!model)
+        return texIndex == kDrainBeamTex[0] || texIndex == kDrainBeamTex[1];
+    if (IsDrainBeamTex(texIndex) && (verts == 26 || drawVerts == 26))
+        return true;
+    if (texIndex == kShadowHandModelTex && (verts == 145 || (drawVerts == 4 && verts != 4)))
+        return true;
+    return false;
 }
 
 void SpellLightNoteModel(int texIndex, unsigned verts, unsigned drawVerts, int geoDef, const float* vsConsts,

@@ -46,6 +46,9 @@ void SpellLightFrameBegin();        // at Present: the next frame's sightings st
 // beam's two ends.
 void SpellLightNoteModel(int texIndex, unsigned verts, unsigned drawVerts, int geoDef, const float* vsConsts,
                          unsigned floats, const void* vdata, unsigned vcount, unsigned vstride);
+// Does the named-skill code read this draw's vertices (Shadow Bolt's hand, Drain Life's beam)? spellabove.cpp
+// reads a draw's vertices only when it does.
+bool SpellLightWantsVerts(int texIndex, unsigned verts, unsigned drawVerts, bool model);
 // A captured fixed-function spell draw (track A): its vertices, stride and the world matrix now set.
 void SpellLightNoteParticle(int texIndex, const void* verts, unsigned count, unsigned stride, const D3DMATRIX& world);
 // This frame's spell lights, as LampLight entries (camera-relative position, hue in colour, spell = true).

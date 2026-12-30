@@ -91,6 +91,35 @@ struct NightSettings
     float sky      = 0.5f;      // 0..1: the share of the darkness the sky gets
     float rain     = 0.3f;      // 0..0.9: how much darker again while it rains at night (Rain Darkness)
     bool  indoors  = false;     // true = darker inside buildings too
+    // Spell effects over the night layer (spellabove.cpp): share of the daytime spell brightness kept at
+    // night. 0 = every effect as before (spells multiplied by Night Darkness too), 100 = the night layer
+    // leaves the recognized spell draws out and adds them back after the night pass.
+    float keepSpells = 100.0f;  // 0..100, percent
+};
+
+// Internal switches of the spell layer (spellabove.cpp). The user-facing switch is [night] keepSpells; this
+// only carries the defaults the layer's code reads.
+struct SpellAboveSettings
+{
+    bool enabled   = true;
+    bool ff        = true;    // fixed-function particles, ground fields, ribbons
+    bool models    = true;    // shader-drawn spell models
+    bool single    = true;    // the client's own draw is not forwarded: the replay draws the effect once
+    bool log       = true;    // DEBUG: periodic layer diagnostics on
+    int  maxDraws  = 256;
+    int  maxModels = 256;
+    int  probe     = 0;
+    // Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb (hand and missile),
+    // drawn through lampglow.cpp's fog glow and surface light passes.
+    bool  light        = true;    // on with spellabove; off = no spell lights
+    float lightGlow    = 20.0f;   // % brightness of their glow in the air
+    float lightSurface = 15.0f;   // % brightness of their light on the surfaces near them
+    float lightReach   = 10.0f;   // yards their light reaches (0 = each spell's own, 1..60)
+    // Their strength and reach by day follow the lamps' daytime light ([lamps] day, "Lamps by Day"): this
+    // is the value of that dial at which a spell's light is at full strength (its lightGlow / lightSurface /
+    // lightReach). Below it both dim and shrink in proportion; 0 puts them out. At night, and indoors as
+    // [lamps] indoors says, they are never more than full. 2026-12-22, the owner.
+    float lightDayFull = 29.0f;   // % of [lamps] day that counts as full strength (1..100)
 };
 
 // Colour saturation by day and by night (grade.cpp, 2026-10-05). Between the two by [night] dusk, dawn and
@@ -103,33 +132,6 @@ struct ColourSettings
     float gameGlow = 15.0f;     // 0..200: the game's Full Screen Glow, in % of its own (Game Glow, gameglow.cpp).
                                 // Not under the Color Effects box: it is the game's pass, not ours. 15 since
                                 // 2026-10-16 (the owner), 80 before
-};
-
-// Spell Above (2026-12-21): at night the spell effects are drawn again over the night layer, so they keep
-// the brightness the game gave them instead of being darkened with the world (spellabove.cpp). Two
-// tracks: fixed-function particles / ground fields / ribbons (ff) and models with a vertex and/or pixel
-// shader (models), each with its own budget, so models can never take the particles' places.
-struct SpellAboveSettings
-{
-    bool enabled   = false; // off by default: the mod exactly as stock. On = spell effects over the night layer
-    bool ff        = true;  // track A: fixed-function particles, ground fields (Consecration, ...), ribbons
-    bool models    = true;  // track B: models with a vertex and/or pixel shader (M2 spell views)
-    bool log       = true;  // a summary line in comfyatmos.log every few seconds
-    int  maxDraws  = 256;   // track A: most fixed-function draws kept in one frame (1..256)
-    int  maxModels = 256;   // track B: most model draws kept in one frame (1..512)
-    int  probe     = 0;     // 0 = off; 1 = every 3 s read back the back buffer before and after the replay;
-                            // 2 = also draw a plain test quad after it, to see the place itself
-    // Spell orb lights (spelllight.cpp): a glowing 3D point light at a spell's orb (hand and missile),
-    // drawn through lampglow.cpp's fog glow and surface light passes.
-    bool  light        = true;    // on with spellabove; off = no spell lights
-    float lightGlow    = 20.0f;   // % brightness of their glow in the air
-    float lightSurface = 15.0f;   // % brightness of their light on the surfaces near them
-    float lightReach   = 10.0f;   // yards their light reaches (0 = each spell's own, 1..60)
-    // Their strength and reach by day follow the lamps' daytime light ([lamps] day, "Lamps by Day"): this
-    // is the value of that dial at which a spell's light is at full strength (its lightGlow / lightSurface /
-    // lightReach). Below it both dim and shrink in proportion; 0 puts them out. At night, and indoors as
-    // [lamps] indoors says, they are never more than full. 2026-12-22, the owner.
-    float lightDayFull = 29.0f;   // % of [lamps] day that counts as full strength (1..100)
 };
 
 // A readable depth buffer (depth.cpp), which the volumetric light reads. Off unless enabled.
@@ -594,6 +596,14 @@ struct WaterSettings
     DWORD skyColor  = 0x5A9AD8;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
                                  // from its sky dome; skyColor until the dome is read
+    // Independent water colours (2026-12-22, the owner): the sea and lakes, ponds and rivers each their own deep
+    // colour in place of the sky's for the place and the hour (Sea Colour, Lake Colour; [water] splitColour,
+    // seaColour, lakeColour). The RGB is kept at the brightness of the baseline deep colour (Water Saturation's
+    // sky colour), so it is not scaled by Water Saturation; Water Brightness and the night still apply, and the
+    // light absorbed follows each colour's hue.
+    bool  splitColour = false;      // on: seaColour on the sea, lakeColour on lakes, ponds and rivers
+    DWORD seaColour   = 0x5A9AD8;   // RGB: deep colour of the sea with splitColour (90, 154, 216)
+    DWORD lakeColour  = 0x468C6E;   // RGB: deep colour of lakes, ponds and rivers with splitColour (70, 140, 110)
     float brightness = 0.7f;     // 0.25..2: the water's own colour, lighter or darker (Water Brightness)
     float glint     = 1.0f;      // 0..3: the sun's glint on the waves (Sun Glint)
     float moonGlint = 0.6f;      // 0..3: the moons' glint on the waves by night (Moon Glint)
@@ -644,6 +654,9 @@ struct WaterSettings
                                  // water part's, 4 the bodies' draw, 8 the surface's depth over them; 16 our draws
                                  // through a shader of one colour (2026-10-11), 32 the sand part without its
                                  // classifying draw
+    int   probeMask = 0;         // DIAGNOSTIC (2026-12-26, measuring only; 0 in normal use): bits skip parts of the
+                                 // water shader: 1 object foam, 16 wake, 32 rain rings, 64 ripple rings, 128 soft
+                                 // noise, 256 foam parts, 1024 wave normal, 2048 colour (see gTest1..2 in water.cpp)
 };
 
 // Lighthouses at night (beacon.cpp, 2026-10-05): a beacon in the lamp room and two turning beams.
@@ -755,8 +768,8 @@ struct Settings
     FogSettings  fog;
     SunSettings  sun;
     NightSettings night;
-    ColourSettings colour;
     SpellAboveSettings spellabove;
+    ColourSettings colour;
     LighthouseSettings lighthouse;
     GrassSettings grass;
     TimeSettings time;
@@ -776,6 +789,8 @@ struct Settings
     int   scanKey     = VK_F12;     // with Ctrl: search memory for the game clock (read-only)
     int   dayNightKey = VK_END;     // with Ctrl: switch between [time] dayHour and nightHour
     int   chainWaitMs = 10000;      // how long to wait for an old comfygrass.dll to finish patching first
+    bool  spellsOnTop = true;       // the game's additive draws (spells, glows) held until the sun shadows, the fog's
+                                    // shade and the night's darkness are on the world, and drawn over them (spells.cpp)
     int   minWorldDraws = 16;       // world draws needed before a switch to 2D counts as the end of the
                                     // world (depth, shadows and volumetric light run there)
 };

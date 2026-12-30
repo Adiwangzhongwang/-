@@ -29,10 +29,6 @@ add_library(comfyatmos SHARED
     src/cover.cpp
     src/lamps.cpp
     src/lampglow.cpp
-    src/spellabove.cpp
-    src/spelltex.cpp
-    src/spellgeo.cpp
-    src/spelllight.cpp
     src/sunshadows.cpp
     src/tune.cpp
     src/terrainshade.cpp
@@ -53,6 +49,11 @@ add_library(comfyatmos SHARED
     src/clouds.cpp
     src/cloudshapes.cpp
     src/weather.cpp
+    src/spellabove.cpp
+    src/spells.cpp
+    src/spelltex.cpp
+    src/spellgeo.cpp
+    src/spelllight.cpp
 )
 
 # version.h: comfyatmos's version from git, for the client report (cmake/version.cmake).
