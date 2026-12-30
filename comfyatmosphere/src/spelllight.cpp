@@ -69,6 +69,20 @@
 //   - the Drain Life beam places up to 8 lights along its length and was far too bright: each beam light is
 //     now a tenth of the hand / missile light (0.026 / 0.095 of the spell colour).
 //
+// v7 (2026-12-31): the v6 test lit the casting hand (the shockwave10 hand-model rule works) and the Drain
+// Life beam brightness was right, but the hand and bolt lights were far too bright and the bolt's light
+// still lagged behind the bolt, flickering at points along its trail. The v6 log showed why: the trail
+// ribbons are 108..136 vertices long and only kMaxPts = 64 were read ("64 points read"), so the leading end
+// of a trail draw (the vertex farthest from the player) was not the bolt but a point part-way down the
+// trail; in frames where the bolt's own kCore draw was not matched the light jumped back to that point.
+//   - kMaxPts is now 256: a whole trail ribbon is read, so its leading end is the bolt's own place, and
+//     with or without the kCore draw the light sits on the bolt.
+//   - the hand / missile light is now the same strength as one Drain Life beam light (0.026 / 0.095 of the
+//     spell colour, core highlight 0.018 / 0.055): v6 still used 0.26 / 0.95, ten times too bright.
+//   - the throttled match log now also prints where the light was put ("bolt" from the kCore draw, or
+//     "trail end") and how many draws of the frame fed it, so the next log shows whether the bolt draw is
+//     in every frame.
+//
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
 // spell's own colours: a glow colour for the air and a surface colour for the ground and bodies near it.
@@ -227,7 +241,7 @@ namespace
     constexpr int    kMaxSlots = 16;
     constexpr double kFadeOut  = 0.20;   // seconds a light lingers after its last draw
     constexpr double kFadeIn   = 0.06;   // seconds to come up to full strength
-    constexpr int    kMaxPts   = 64;     // vertices read from a matched draw
+    constexpr int    kMaxPts   = 256;    // vertices read from a matched draw (a trail ribbon is 108..136 long)
     constexpr int    kBeamPts  = 8;      // the most lights along one beam
     constexpr float  kBeamStep = 2.8f;   // yards between them
 
@@ -719,6 +733,22 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         L->pos[1] = *py / pn;
         L->pos[2] = *pz / pn;
         L->beam = false;
+        if (g_cfg.spelllight.log)
+        {
+            static double lastPosLog = 0.0;
+            if (now - lastPosLog > 0.5)
+            {
+                lastPosLog = now;
+                float dp = -1.0f;
+                if (havePlayer)
+                {
+                    const float dx = L->pos[0] - player[0], dy = L->pos[1] - player[1], dz = L->pos[2] - player[2];
+                    dp = sqrtf(dx * dx + dy * dy + dz * dz);
+                }
+                Log("spelllight: %s %s light placed by %s: %d draws this frame (%d core), %.1f yd from the player",
+                    S.name, roleName, L->csn > 0 ? "the bolt draw" : "the trail's leading end", L->sn, L->csn, dp);
+            }
+        }
     }
 }
 
@@ -796,19 +826,21 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
         }
         else
         {
+            // The hand / missile light is the same strength as one Drain Life beam light: 0.026 / 0.095 of the
+            // spell colour (v6 used 0.26 / 0.95 and the owner's v6 test found it ten times too bright).
             float col[3], scol[3];
             for (int c = 0; c < 3; ++c)
             {
-                col[c] = S.main[c] * 0.26f * f;
-                scol[c] = S.main[c] * 0.95f * surf * f;
+                col[c] = S.main[c] * 0.026f * f;
+                scol[c] = S.main[c] * 0.095f * surf * f;
             }
             const float baseReach = L.role == kHand ? 3.0f : 3.4f;
             if (!add(L.pos, col, scol, baseReach))
                 continue;
             for (int c = 0; c < 3; ++c)
             {
-                col[c] = S.core[c] * 0.18f * f;
-                scol[c] = S.core[c] * 0.55f * surf * f;
+                col[c] = S.core[c] * 0.018f * f;
+                scol[c] = S.core[c] * 0.055f * surf * f;
             }
             add(L.pos, col, scol, 1.3f);
         }
