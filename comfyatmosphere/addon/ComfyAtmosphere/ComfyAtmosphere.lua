@@ -43,6 +43,7 @@ COMFYATMOSPHERE_TORCH_LIGHT    = "火把光照";
 COMFYATMOSPHERE_INDOOR_LAMPS   = "室内灯光";
 COMFYATMOSPHERE_LAMPS_DAY      = "白天灯光";
 COMFYATMOSPHERE_SPELL_LIGHT    = "技能光照";
+COMFYATMOSPHERE_SPELL_LIGHT_OTHERS = "屏蔽他人技能";
 COMFYATMOSPHERE_SPELL_LIGHT_GLOW = "技能光照强度";
 COMFYATMOSPHERE_SPELL_LIGHT_SURFACE = "技能光照地面亮度";
 COMFYATMOSPHERE_SPELL_LIGHT_REACH = "技能光照距离";
@@ -544,6 +545,17 @@ local ENTRIES = {
 		desc = "勾选后，夜间施法时手部、飞行中的法术发射物，以及连接施法者与目标的光束，会发出与技能颜色相符的光晕，并照亮周围的地面。取消勾选则完全不生效（与未装技能光照时一致）；白天也不生效。",
 		type = "checkbutton",
 		cvar = "comfySpellLight",
+	},
+	{
+		-- Spell lights (spelllight.cpp, v12): the "屏蔽他人技能" checkbox, on the same row as "技能光照",
+		-- right of it. [spelllight] blockOthers, default on. On: only the player's own cast lights up (other
+		-- units' spell effects never do, whether or not the player is casting). Off: other units' spell
+		-- effects light up too, whether or not the player is casting. Only usable while "技能光照" is ticked.
+		name = "COMFYATMOSPHERE_SPELL_LIGHT_OTHERS",
+		desc = "勾选（默认）：只有你自己施放的技能会亮灯，其他人施放的技能不会亮灯（无论你是否在施法）。取消勾选：其他人施放的技能也会亮灯（无论你是否在施法）。只在勾选“技能光照”后可以调整。",
+		type = "checkbutton",
+		cvar = "comfySpellLightOthers",
+		dependency = { "comfySpellLight", "1" },
 	},
 	{
 		-- Spell lights (spelllight.cpp, v8): [spelllight] intensity, percent: the brightness of every spell
@@ -2390,7 +2402,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "灯光", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLanternLight", "comfyTorchLight",
-	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightOthers", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "阴影", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
@@ -2646,6 +2658,17 @@ local function WindowBuild()
 	local function Add(option, i, parent, x, y, width)
 		local name = "ComfyAtmosphereWindowControl" .. i;
 		local control = { option = option };
+		-- v12: "屏蔽他人技能" is drawn on the same row as "技能光照", to the right of its label, and does
+		-- not take a row of its own (y stays where the previous control left it).
+		local beside = nil;
+		if option.type == "checkbutton" and option.cvar == "comfySpellLightOthers" then
+			for k = table.getn(windowControls), 1, -1 do
+				if windowControls[k].option and windowControls[k].option.cvar == "comfySpellLight" then
+					beside = windowControls[k].frame;
+					break;
+				end
+			end
+		end
 		if option.type == "heading" then
 			-- A heading row of a group ("海水颜色：", "湖泊颜色："): plain text, no control (2026-12-22).
 			local label = parent:CreateFontString(name .. "Text", "OVERLAY", "GameFontNormal");
@@ -2660,7 +2683,18 @@ local function WindowBuild()
 			local box = CreateFrame("CheckButton", name, parent, "UICheckButtonTemplate");
 			box:SetWidth(26);
 			box:SetHeight(26);
-			box:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y);
+			if beside then
+				local label = getglobal(beside:GetName() .. "Text");
+				local labelWidth = label and label:GetStringWidth() or 0;
+				if labelWidth < 1 then
+					labelWidth = 70;
+				end
+				-- the previous checkbutton already took its row (its y - 30 came in as y)
+				box:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 26 + labelWidth + 20, y + 30);
+			else
+				box:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y);
+				y = y - 30;
+			end
 			getglobal(name .. "Text"):SetText(WindowLabel(option));
 			box:SetScript("OnClick", function()
 				SetCVar(this.comfyOption.cvar, this:GetChecked() and "1" or "0");
