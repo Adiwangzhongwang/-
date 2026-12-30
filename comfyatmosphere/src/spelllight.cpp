@@ -107,13 +107,11 @@
 //   the flying missile (within the grace) still do. Also, while logging is off, the two render states that
 //   only the draw log names (SRCBLEND, ZWRITEENABLE) are no longer queried.
 //
-// v12 (2026-12-31): the "屏蔽他人技能" checkbox (comfySpellLightOthers, right of 技能光照; [spelllight]
-//   blockOthers, default 1). On: only the player's own cast lights up, whether or not the player is casting:
-//   the rule's spell must be the player's cast state (OwnCastOk / RuleSpell), and the draw hook's gate
-//   (g_watch) only opens while the player casts or a light is alive, so another unit's spell draws are
-//   never inspected. Off: the cast-state checks are skipped and every rule fires as before, so other
-//   units' spell effects light up too whether or not the player is casting; the gate then opens every
-//   frame at night (as in v10).
+// v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up,
+//   whether or not the player is casting. Every rule's spell must be the player's cast state (OwnCastOk /
+//   RuleSpell), and the draw hook's gate (g_watch) only opens while the player casts or channels a known
+//   spell or a light is still alive, so another unit's spell draws are never inspected (no option for it:
+//   the earlier "屏蔽他人技能" checkbox was removed at the owner's request).
 //
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
@@ -626,15 +624,12 @@ namespace
         return R.spell;
     }
 
-    // v12: [spelllight] blockOthers (the "屏蔽他人技能" checkbox, default on): only the player's own cast
-    // lights up, whether or not the player is casting. The rule's spell must be the player's cast state: the
-    // shared rules take it (RuleSpell), a warlock channel covers its four spells, and Chain Lightning's hand
-    // is Lightning Bolt's models. Off: every rule fires as before, so other units' spell effects light too
-    // (and the draw hook watches every frame at night, see SpellLightFrameBegin).
+    // v12: only the player's own cast lights up, whether or not the player is casting; other units' spell
+    // effects never light. The rule's spell must be the player's cast state: the shared rules take it
+    // (RuleSpell), a warlock channel covers its four spells, and Chain Lightning's hand is Lightning Bolt's
+    // models.
     bool OwnCastOk(const Rule& R, int cs)
     {
-        if (!g_cfg.spelllight.blockOthers)
-            return true;
         if (cs < 0 || cs == kChannelOther)
             return false;
         const int sp = RuleSpell(R, cs);
@@ -1023,9 +1018,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             castNow = CastSpell();
         return castNow;
     };
-    // v12: blockOthers on = only the player's own cast lights up (the cast-state checks below and
-    // OwnCastOk apply); off = the cast-state checks are skipped so any unit's effect lights up.
-    const bool onlyOwn = g_cfg.spelllight.blockOthers;
     int rule = -1;
     char why[160] = "";
     auto reject = [&](const char* s)
@@ -1039,7 +1031,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     for (int i = 0; i < nc; ++i)
     {
         const Rule& R = kRules[cand[i]];
-        if (onlyOwn && (R.flags & kCastFire))
+        if (R.flags & kCastFire)
         {
             const int cs = cast();
             if (cs != kFireball && cs != kPyroblast && cs != kSoulFire)
@@ -1048,7 +1040,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kCastShadow))
+        if (R.flags & kCastShadow)
         {
             const int cs = cast();
             if (cs != kShadowBolt && cs != kFrostbolt)
@@ -1057,7 +1049,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kCastDrain))
+        if (R.flags & kCastDrain)
         {
             const int cs = cast();
             if (cs != kDrainLife && cs != kDrainSoul && cs != kHealthFunnel && cs != kChannelWarlock)
@@ -1066,7 +1058,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kDrainGlow))
+        if (R.flags & kDrainGlow)
         {
             const int cs = cast();
             if (cs != kDrainLife && cs != kDrainSoul && cs != kChannelWarlock)
@@ -1075,7 +1067,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kPurpleBeam))
+        if (R.flags & kPurpleBeam)
         {
             const int cs = cast();
             if (cs != kMindFlay && cs != kDrainSoul && cs != kChannelWarlock)
@@ -1084,7 +1076,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kManaBeam))
+        if (R.flags & kManaBeam)
         {
             const int cs = cast();
             if (cs != kDrainMana && cs != kChannelWarlock)
@@ -1093,7 +1085,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && (R.flags & kRedBeam))
+        if (R.flags & kRedBeam)
         {
             const int cs = cast();
             if (cs != kHealthFunnel && cs != kChannelWarlock)
@@ -1102,17 +1094,17 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (onlyOwn && !OwnCastOk(R, cast()))
+        if (!OwnCastOk(R, cast()))
         {
-            reject("blockOthers: not the player's cast");
+            reject("not the player's cast");
             continue;
         }
-        if (onlyOwn && (R.flags & kCastArcane) && cast() != kArcaneMissiles)
+        if ((R.flags & kCastArcane) && cast() != kArcaneMissiles)
         {
             reject("kCastArcane: not channeling Arcane Missiles");
             continue;
         }
-        if (onlyOwn && (R.flags & kCastFrost) && cast() != kFrostbolt)
+        if ((R.flags & kCastFrost) && cast() != kFrostbolt)
         {
             reject("kCastFrost: not casting Frostbolt");
             continue;
@@ -1500,9 +1492,7 @@ void SpellLightFrameBegin()
         for (const Live& L : g_live)
             if (L.used && now - L.seen < kFadeOut + 0.3)
                 live = true;
-        // v12: with blockOthers off, other units' effects may be drawn any frame at night: watch every
-        // frame (as in v10). On: only while the player casts / channels or a light is still alive.
-        g_watch = night > 0.0f && (!g_cfg.spelllight.blockOthers || (cs >= 0 && cs < kSpellCount) || cs == kChannelWarlock || live);
+        g_watch = night > 0.0f && ((cs >= 0 && cs < kSpellCount) || cs == kChannelWarlock || live);
     }
 
     // Every 30 s: what the last 30 s saw. Counters are then cleared.
