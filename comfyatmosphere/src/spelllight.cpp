@@ -59,6 +59,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -113,6 +114,12 @@ namespace
     bool g_ruleLogged[kRuleCount] = {};
     int  g_fireIdx = -2;
     double g_fireSeen = -1e9;
+    std::vector<unsigned> g_geoVerts;   // every vertex count the spellgeo table names, sorted
+
+    bool GeoVertsKnown(unsigned v)
+    {
+        return v && std::binary_search(g_geoVerts.begin(), g_geoVerts.end(), v);
+    }
 
     void ResolveTables()
     {
@@ -144,6 +151,11 @@ namespace
             }
         }
         g_fireIdx = kRules[0].texIdx;
+        g_geoVerts.clear();
+        for (int i = 0; i < ng; ++i)
+            g_geoVerts.push_back(SpellGeoVerts(i));
+        std::sort(g_geoVerts.begin(), g_geoVerts.end());
+        g_geoVerts.erase(std::unique(g_geoVerts.begin(), g_geoVerts.end()), g_geoVerts.end());
     }
 
     // --- the live lights ----------------------------------------------------------------------------
@@ -298,7 +310,11 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         vs = nullptr;
     int geo = -1;
     unsigned vbVerts = 0, vbStride = 0;
-    if (!up)
+    // Geometry (spellgeo.cpp's table) is only a model's own vertex array: shader draws from a vertex buffer,
+    // and only when the vertex count is one the table names (a Lock of the buffer is a GPU readback, and the
+    // login scene's fixed-function glows and models share buffers with every count there is: v2 locked them
+    // every draw and ran at 1-2 fps).
+    if (vs && !up)
     {
         IDirect3DVertexBuffer9* vb = nullptr;
         UINT off = 0, stride = 0;
@@ -309,17 +325,20 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             {
                 vbVerts = vd.Size / stride;
                 vbStride = stride;
-                if (vbVerts)
+                if (GeoVertsKnown(vbVerts))
                 {
                     geo = SpellAboveGeoOfVB(vb, vbVerts, stride);
-                    // A buffer larger than the model: the draw's own vertices, when it starts at vertex 0.
-                    if (geo < 0 && first == 0 && nv != vbVerts && nv <= vbVerts)
-                        geo = SpellAboveGeoOfVB(vb, nv, stride);
+                    ++g_nVbHash;
+                }
+                // A buffer larger than the model: the draw's own vertices, when it starts at vertex 0.
+                if (geo < 0 && first == 0 && nv != vbVerts && nv < vbVerts && GeoVertsKnown(nv))
+                {
+                    geo = SpellAboveGeoOfVB(vb, nv, stride);
+                    ++g_nVbHash;
                 }
             }
             vb->lpVtbl->Release(vb);
         }
-        ++g_nVbHash;
     }
     if (geo >= 0)
         ++g_nGeoFound;
