@@ -73,7 +73,18 @@ jobs:
           grep -n "ribbonne1" comfyatmosphere/src/spelllight.cpp
           grep -n "shockwave10" comfyatmosphere/src/spelllight.cpp
           grep -n "kNearPlayer" comfyatmosphere/src/spelllight.cpp
-          grep -n "kAfterFire" comfyatmosphere/src/spelllight.cpp
+          grep -n "NightOn" comfyatmosphere/src/spelllight.cpp
+          grep -n "comfySpellLight" comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "CVarsCastName" comfyatmosphere/src/cvars.h comfyatmosphere/src/cvars.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "fireball_missile_low.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "ice_precast_low_hand.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "wrath_missile.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "arcane_missile_lvl4.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "pyroblast_missile.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "lightningboltivus_missile.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "0xBE10870E871F2BDAULL" comfyatmosphere/src/spelllight.cpp
+          grep -n "kCastDrain" comfyatmosphere/src/spelllight.cpp
+          grep -n "SPELLCAST_CHANNEL_START" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           grep -n "SpellTexStats" comfyatmosphere/src/spelllight.cpp
           grep -n "spelllight: 30 s" comfyatmosphere/src/spelllight.cpp
           grep -n "spelllight: draw" comfyatmosphere/src/spelllight.cpp
