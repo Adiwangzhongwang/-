@@ -61,6 +61,7 @@ namespace
     const wchar_t* kNight   = L"night";
     const wchar_t* kColour  = L"colour";
     const wchar_t* kLighthouse = L"lighthouse";
+    const wchar_t* kSpellLight = L"spelllight";
     const wchar_t* kGrass   = L"grass";
     const wchar_t* kTime    = L"time";
     const wchar_t* kBench   = L"bench";
@@ -499,15 +500,14 @@ void LoadSettings(const wchar_t* ini)
     s.night.keepSpells = Clamp(GetF(kNight, L"keepSpells", s.night.keepSpells, ini), 0.0f, 100.0f);
     s.spellabove.enabled = s.night.keepSpells > 0.0f;
 
-    // Spell lights (spelllight.cpp): [spellabove] light and its dials (glow, surface, reach, day full).
-    {
-        const wchar_t* kSpellAbove = L"spellabove";
-        s.spellabove.light        = GetB(kSpellAbove, L"light", s.spellabove.light, ini);
-        s.spellabove.lightGlow    = Clamp(GetF(kSpellAbove, L"lightGlow", s.spellabove.lightGlow, ini), 0.0f, 400.0f);
-        s.spellabove.lightSurface = Clamp(GetF(kSpellAbove, L"lightSurface", s.spellabove.lightSurface, ini), 0.0f, 400.0f);
-        s.spellabove.lightReach   = Clamp(GetF(kSpellAbove, L"lightReach", s.spellabove.lightReach, ini), 0.0f, 60.0f);
-        s.spellabove.lightDayFull = Clamp(GetF(kSpellAbove, L"lightDayFull", s.spellabove.lightDayFull, ini), 1.0f, 100.0f);
-    }
+    s.spelllight.enabled   = GetB(kSpellLight, L"enabled",   s.spelllight.enabled,   ini);
+    s.spelllight.intensity = Clamp(GetF(kSpellLight, L"intensity", s.spelllight.intensity, ini), 0.0f, 300.0f);
+    s.spelllight.hand      = Clamp(GetF(kSpellLight, L"hand",      s.spelllight.hand,      ini), 0.0f, 300.0f);
+    s.spelllight.missile   = Clamp(GetF(kSpellLight, L"missile",   s.spelllight.missile,   ini), 0.0f, 300.0f);
+    s.spelllight.beam      = Clamp(GetF(kSpellLight, L"beam",      s.spelllight.beam,      ini), 0.0f, 300.0f);
+    s.spelllight.surface   = Clamp(GetF(kSpellLight, L"surface",   s.spelllight.surface,   ini), 0.0f, 300.0f);
+    s.spelllight.reach     = Clamp(GetF(kSpellLight, L"reach",     s.spelllight.reach,     ini), 25.0f, 400.0f);
+    s.spelllight.log       = GetB(kSpellLight, L"log",             s.spelllight.log,       ini);
 
     s.colour.enabled = GetB(kColour, L"enabled", s.colour.enabled, ini);
     s.lighthouse.enabled = GetB(kLighthouse, L"enabled", s.lighthouse.enabled, ini);
