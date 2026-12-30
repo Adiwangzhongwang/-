@@ -59,6 +59,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -215,33 +216,35 @@ namespace
     unsigned g_nPtsFail = 0, g_nCamFail = 0, g_nNearFail = 0, g_nNoSlot = 0;
     unsigned g_nGathered = 0;
     unsigned g_diagLogged = 0;
-    std::unordered_map<unsigned long long, double> g_diagSeen;
+    unsigned g_diagWin = 0;                        // lines written in this 30 s window
+    std::unordered_set<unsigned long long> g_diagSeen;   // signatures logged once this session
 
-    void DiagDraw(const char* kind, UINT nv, UINT pc, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
+    // One line per distinct draw signature per session (the texture by its top-mip hash, so the same texture
+    // is the same line across sessions), at most 400 lines per 30 s window. A signature the budget turned
+    // away is not marked seen and is logged in a later window.
+    void DiagDraw(const char* kind, UINT nv, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
                   IDirect3DBaseTexture9* tex, UINT tw, UINT th, unsigned fmt, int ti, DWORD blend, DWORD src,
                   DWORD dst, DWORD zw, const char* verdict)
     {
-        if (!g_cfg.spelllight.log || g_diagLogged >= 600)
+        if (!g_cfg.spelllight.log || g_diagWin >= 400)
             return;
-        // One line per distinct signature per 3 s.
+        const unsigned long long hash = tex ? SpellTexFingerprint(tex) : 0ULL;
         unsigned long long k = 1469598103934665603ULL;
         auto mix = [&](unsigned long long v) { k ^= v; k *= 1099511628211ULL; };
-        mix(nv); mix(vbVerts); mix(static_cast<unsigned long long>(geo + 2)); mix(ti >= 0 ? ti : ti == -1 ? 1000001ULL : 1000002ULL);
+        mix(hash); mix(ti >= 0 ? static_cast<unsigned long long>(ti) : ti == -1 ? 1000001ULL : 1000002ULL);
+        mix(nv); mix(vbVerts); mix(static_cast<unsigned long long>(geo + 2));
         mix(vs ? 1 : 0); mix(up ? 1 : 0); mix(tw); mix(th); mix(fmt); mix(blend); mix(src); mix(dst); mix(zw);
-        mix(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tex)));
-        const double now = Now();
-        auto it = g_diagSeen.find(k);
-        if (it != g_diagSeen.end() && now - it->second < 3.0)
+        if (!g_diagSeen.insert(k).second)
             return;
-        if (g_diagSeen.size() > 4000)
+        if (g_diagSeen.size() > 12000)
             g_diagSeen.clear();
-        g_diagSeen[k] = now;
         ++g_diagLogged;
-        Log("spelllight: draw %s nv=%u pc=%u %s%s vb=%u stride=%u geo=%s tex=%p %ux%u fmt=%u spelltex=%d(%s) "
+        ++g_diagWin;
+        Log("spelllight: draw %s nv=%u %s%s vb=%u stride=%u geo=%s tex %ux%u fmt=%u hash=0x%016llX spelltex=%d(%s) "
             "blend=%u src=%u dst=%u zw=%u -> %s",
-            kind, nv, pc, vs ? "shader" : "fixed", up ? " UP" : "", vbVerts, stride,
-            geo >= 0 ? SpellGeoName(geo) : "-", tex, tw, th, fmt, ti,
-            ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not a spell texture" : "deferred", blend, src, dst, zw, verdict);
+            kind, nv, vs ? "shader" : "fixed", up ? " UP" : "", vbVerts, stride,
+            geo >= 0 ? SpellGeoName(geo) : "-", tw, th, fmt, hash, ti,
+            ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not in table" : "deferred", blend, src, dst, zw, verdict);
     }
 }
 
@@ -370,7 +373,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     if (nc == 0)
     {
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, vs != nullptr,
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, vs != nullptr,
                  up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw, "no rule");
         if (tex)
             tex->lpVtbl->Release(tex);
@@ -395,16 +398,16 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     int np = 0;
     const bool ok = LampDrawPoints(dev, ld, pts, kMaxPts, &np);
     const bool hadVs = vs != nullptr;
-    if (vs)
-        vs->lpVtbl->Release(vs);
-    if (tex)
-        tex->lpVtbl->Release(tex);
     if (!ok || np <= 0)
     {
         ++g_nPtsFail;
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, hadVs,
-                 up != nullptr, vbVerts, vbStride, geo, nullptr, tw, th, fmt, ti, blend, src, dst, zw,
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
+                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw,
                  "MATCH but LampDrawPoints read no vertex");
+        if (vs)
+            vs->lpVtbl->Release(vs);
+        if (tex)
+            tex->lpVtbl->Release(tex);
         return;
     }
 
@@ -446,11 +449,19 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     if (rule < 0)
     {
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, hadVs,
-                 up != nullptr, vbVerts, vbStride, geo, nullptr, tw, th, fmt, ti, blend, src, dst, zw,
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
+                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw,
                  "rule candidate rejected by its flags (not near the player, or not after fire1a2)");
+        if (vs)
+            vs->lpVtbl->Release(vs);
+        if (tex)
+            tex->lpVtbl->Release(tex);
         return;
     }
+    if (vs)
+        vs->lpVtbl->Release(vs);
+    if (tex)
+        tex->lpVtbl->Release(tex);
 
     const Rule& R = kRules[rule];
     const SpellDef& S = kSpells[R.spell];
@@ -681,8 +692,7 @@ void SpellLightFrameBegin()
         g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
         for (unsigned& r : g_nRule)
             r = 0;
-        if (g_diagSeen.size() > 2000)
-            g_diagSeen.clear();
+        g_diagWin = 0;
     }
 }
 
@@ -697,6 +707,7 @@ void SpellLightReset()
     g_fireSeen = -1e9;
     g_diagSeen.clear();
     g_diagLogged = 0;
+    g_diagWin = 0;
     g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
     g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
     for (unsigned& r : g_nRule)
