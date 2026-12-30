@@ -232,6 +232,7 @@ namespace
     bool      g_haveCam = false, g_haveVP = false;
     float     g_cam[3] = {};
     D3DMATRIX g_vp = {}, g_vpInv = {};
+    D3DMATRIX g_view = {};          // this frame's world view (rotation part: view space -> camera-relative world)
     unsigned  g_reads = 0;
     // Where every player and creature stands (their feet), read at the frame's first sprite (OnCharacter).
     constexpr int kMaxUnits = 256;
@@ -279,6 +280,7 @@ namespace
         g_haveCam = ClientCamera(g_cam);
         D3DMATRIX view, proj;
         g_haveVP = SunCamera(view, proj);
+        g_view = view;
         // The projection the world is drawn with, when the light's vote has one: the latest perspective
         // projection can be the far horizon's, whose near and far planes differ. The view is this frame's
         // either way; the vote's is a frame old, and a turn would move every sprite.
@@ -1364,6 +1366,18 @@ bool LampDrawPoints(IDirect3DDevice9* dev, const LampDraw& d, float* outXYZ, int
     if (count)
         *count = got;
     return got > 0;
+}
+
+// View space (x right, y up, z forward) -> camera-relative world. A point's view coordinates are
+// p_view = p_camRel * R (R the view rotation), so p_camRel = p_view * R^T: out[c] = sum_i p[i] * R[c][i].
+bool LampViewToCamRel(const float p[3], float out[3])
+{
+    EnsureFrame();
+    if (!g_haveVP)
+        return false;
+    for (int c = 0; c < 3; ++c)
+        out[c] = p[0] * g_view.m[c][0] + p[1] * g_view.m[c][1] + p[2] * g_view.m[c][2];
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
 bool LampsWanted()
