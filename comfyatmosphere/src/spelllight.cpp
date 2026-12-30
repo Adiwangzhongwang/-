@@ -72,6 +72,28 @@
 //     108, wrath 116, lightning 116/108/20); the fire hand textures and the beam rules only fire while
 //     their spell is cast and beams must start near the player (kNearBeam).
 //
+// v10 (2026-12-31): fixes from the v9 test (all 15 spells, night, 144 fps, no lock failures):
+//   - channels: this client's channel bar text is the generic "正在引导" (not the spell name), so the addon
+//     now sends the class instead ("channel:warlock", or the spell's own name when the class has only one
+//     channel: a priest's Mind Flay, a mage's Arcane Missiles, a friendly target's Health Funnel). The DLL
+//     tells a warlock's channels apart by the beam's texture: SoulBeam (0x3AEF) Drain Life, or Health Funnel
+//     when the addon named it (a pet target); Beam_Purple (0xA3F1) Drain Soul; ManaBeam / DrainManaLightning
+//     Drain Mana; Beam_Red (0x954C) Health Funnel. v9 rejected Drain Life and Health Funnel outright (cast
+//     name "正在引导") and labelled Drain Soul's Beam_Purple as Mind Flay.
+//   - Fireball's missile: this client's HD missile models (patch-P, 43 vertices) are drawn additively only
+//     as their particle emitters (t_vfx_fire_anim02_64, breath24, lavalump2), away from the hand; the mesh
+//     itself never reaches the additive hook. New rules take those textures while a fire spell is cast, as
+//     hand within kHandRadius yards and missile beyond. The same textures are drawn by every brazier and
+//     campfire, so a fire particle that keeps being drawn at the same spot for kStaticAfter seconds is
+//     dropped as a static world fire (kFireTrail).
+//   - Shadow Bolt's purple_glow2 rule matched every purple glow in the world (v9 test: 17 000 matches per
+//     30 s at 90-100 yards in a city, a Shadow Bolt missile light on other players' effects): it now needs
+//     a Shadow Bolt / Frostbolt cast (kCastShadow) and no missile light is placed beyond kMissileRadius.
+//   - diagnostics: the draw line carries the draw's distance from the player (probed once per new
+//     signature), a rejected candidate names the flag that rejected it, each change of the resolved cast
+//     state is logged ("cast state -> Fireball (comfyCast '火球术')"), and the night state is logged at
+//     start too.
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -111,6 +133,12 @@ namespace
         kLightningBolt, kDrainLife, kDrainMana, kDrainSoul, kHealthFunnel, kMindFlay, kChainLightning,
         kSpellCount
     };
+
+    // v10: the cast state when the addon cannot name the channeled spell (this client's channel bar text is
+    // the generic "正在引导"): the addon sends the class instead. kChannelWarlock: the warlock's drains and
+    // Health Funnel, told apart by the beam's texture; kChannelOther: another class's channel (no rule fires).
+    constexpr int kChannelWarlock = 100;
+    constexpr int kChannelOther   = 101;
 
     struct SpellDef
     {
@@ -158,14 +186,24 @@ namespace
     constexpr unsigned kHandTight    = 16;   // a hand particle texture other effects share: only within kTightRadius yards
     constexpr unsigned kCastFire     = 32;   // fire hand: the casting spell picks Fireball / Pyroblast / Soul Fire
     constexpr unsigned kCastShadow   = 64;   // shockwave10 hand: the casting spell picks Shadow Bolt / Frostbolt
-    constexpr unsigned kCastDrain    = 128;  // SoulBeam: the channeled spell picks Drain Life / Drain Soul
+    constexpr unsigned kCastDrain    = 128;  // SoulBeam: Drain Life, Drain Soul, Health Funnel; a warlock channel
     constexpr unsigned kCastArcane   = 256;  // v9: only while Arcane Missiles is channeled
     constexpr unsigned kCastFrost    = 512;  // v9: only while / just after Frostbolt
     constexpr unsigned kFixed        = 1024; // v9: fixed-function draws only (no vertex buffer): the 0-vertex shadow hand
     constexpr unsigned kNearBeam     = 2048; // v9: a beam must have a vertex within kBeamNearRadius yards of the player
+    // v10: the channel beams, resolved by texture (a warlock channel is "channel:warlock", not a spell name).
+    constexpr unsigned kPurpleBeam   = 4096; // 0xA3F1 Beam_Purple: Drain Soul (warlock channel) or Mind Flay (priest)
+    constexpr unsigned kManaBeam     = 8192; // ManaBeam / DrainManaLightning: Drain Mana (warlock channel)
+    constexpr unsigned kRedBeam      = 16384; // Beam_Red: Health Funnel (warlock channel)
+    constexpr unsigned kDrainGlow    = 32768; // 0x20EE glow: Drain Life / Drain Soul (warlock channel)
+    constexpr unsigned kFireTrail    = 65536; // fire missile particles: a spot that stays put is a brazier
     constexpr float    kHandRadius   = 3.0f;
     constexpr float    kTightRadius  = 2.0f;
     constexpr float    kBeamNearRadius = 8.0f;
+    constexpr float    kMissileRadius = 50.0f;  // v10: a missile-role light farther than this is not the player's
+    constexpr double   kStaticAfter  = 0.40;    // v10: seconds a fire particle must stay at one spot to be a brazier
+    constexpr float    kStaticRadius = 1.0f;    // v10: yards around that spot
+    constexpr int      kMaxStatic    = 8;       // v10: spots remembered per light
 
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
     // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
@@ -211,6 +249,13 @@ namespace
         { kFireball, kMissile, nullptr, "clouds8x8", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
         { kFireball, kMissile, nullptr, "lavalump2", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
         { kFireball, kMissile, nullptr, "lensflare1", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51 },
+        // v10: the HD fireball / pyroblast missile (patch-P models, 43 vertices: MOLTENROCK, BREATH24,
+        // T_VFX_FIRE_ANIM02_64, RED_GLOW3) is drawn additively only as particles, away from the hand (its
+        // mesh never reaches the additive hook). Near the hand they are the hand's glow, away the missile;
+        // every brazier and campfire draws them too, so kFireTrail drops a spot that stays put.
+        { kFireball, kHand, nullptr, "t_vfx_fire_anim02_64", 0ULL, 0, 0, 0, kRoleByPlayer | kCastFire | kFireTrail },
+        { kFireball, kHand, nullptr, "breath24", 0ULL, 0, 0, 0, kRoleByPlayer | kCastFire | kFireTrail },
+        { kFireball, kHand, nullptr, "lavalump2", 0ULL, 0, 0, 0, kRoleByPlayer | kCastFire | kFireTrail },
         // --- 2 Frostbolt ---
         { kFrostbolt, kHand, "ice_precast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kFrostbolt, kHand, "ice_cast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
@@ -242,7 +287,7 @@ namespace
         { kArcaneMissiles, kMissile, nullptr, "ribbonblur1bea_purple", 0ULL, 0, 0, 27, kCore | kCastArcane, -2, -2, 54, 81, 108 },
         // --- 6 Shadow Bolt (v2..v7; v9: stricter flags) ---
         { kShadowBolt, kHand, nullptr, "fire1a2", 0ULL, 0, 0, 0, kNearPlayer },
-        { kShadowBolt, kHand, nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer | kFixed },
+        { kShadowBolt, kHand, nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer | kFixed | kCastShadow },
         { kShadowBolt, kHand, nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
         // v9: the 0-vertex Shadow_Precast_Low_Hand particles (fixed-function Shockwave10). Ice_Precast_Low_Hand
         // lists Shockwave10 too, so only while a Shadow Bolt / Frostbolt is cast and never a vertex-buffer draw.
@@ -273,21 +318,25 @@ namespace
         { kLightningBolt, kMissile, nullptr, "zap1b", 0ULL, 0, 0, 116, kCore },
         { kLightningBolt, kMissile, nullptr, "lightningball", 0ULL, 0, 0, 116, kCore },
         { kLightningBolt, kMissile, nullptr, "zap1", 0ULL, 0, 0, 116, kCore },
-        // --- 23 Drain Life (v2..v7; v9: ribbonne1 removed, kCastDrain strict) ---
+        // --- 23 Drain Life (v2..v7; v9: ribbonne1 removed, kCastDrain strict; v10: warlock channel) ---
         { kDrainLife, kBeam, "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
         // v9: ribbonne1 (a generic green ribbon the EarthElementalTotem draws too) is gone: v8 matched a
         // totem's ribbonne1 as a Drain Life beam and put 8 green lights at the camera (full-screen flash).
         // This client's Drain Life is the SoulBeam fingerprint below.
+        // v10: SoulBeam is Drain Life during a warlock channel, Health Funnel when the addon named it
+        // (a pet target), Drain Soul when that was named.
         { kDrainLife, kBeam, nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, kCastDrain | kNearBeam },
-        { kDrainLife, kBeam, nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, kCastDrain },
+        // v10: the 0x20EE glow: Drain Life / Drain Soul while a warlock channels (kDrainGlow).
+        { kDrainLife, kBeam, nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, kDrainGlow },
         // --- 24 Drain Mana ---
-        { kDrainMana, kBeam, nullptr, nullptr, 0xBE10870E871F2BDAULL, 0, 0, 0, kNearBeam },
-        { kDrainMana, kBeam, nullptr, nullptr, 0x42ABCEA981196C8AULL, 0, 0, 0, kNearBeam },
-        // --- 25 Drain Soul --- (SoulBeam + glow above; kCastDrain picks Drain Soul)
+        { kDrainMana, kBeam, nullptr, nullptr, 0xBE10870E871F2BDAULL, 0, 0, 0, kManaBeam | kNearBeam },
+        { kDrainMana, kBeam, nullptr, nullptr, 0x42ABCEA981196C8AULL, 0, 0, 0, kManaBeam | kNearBeam },
+        // --- 25 Drain Soul ---
+        // v10: Beam_Purple is Drain Soul during a warlock channel, Mind Flay when the addon named it.
+        { kDrainSoul, kBeam, nullptr, nullptr, 0xA3F1F6A076FED61AULL, 0, 0, 0, kPurpleBeam | kNearBeam },
         // --- 26 Health Funnel ---
-        { kHealthFunnel, kBeam, nullptr, nullptr, 0x954C8916D8292F1DULL, 0, 0, 0, kNearBeam },
-        // --- 27 Mind Flay ---
-        { kMindFlay, kBeam, nullptr, nullptr, 0xA3F1F6A076FED61AULL, 0, 0, 0, kNearBeam },
+        { kHealthFunnel, kBeam, nullptr, nullptr, 0x954C8916D8292F1DULL, 0, 0, 0, kRedBeam | kNearBeam },
+        // --- 27 Mind Flay --- (Beam_Purple above; kPurpleBeam picks Mind Flay when named)
         // --- 18 Chain Lightning ---
         { kChainLightning, kBeam, nullptr, nullptr, 0xD14FB60F5706BDD8ULL, 0, 0, 0, 0 },
         { kChainLightning, kBeam, nullptr, nullptr, 0x7F559266ACC4FE94ULL, 0, 0, 0, 0 },
@@ -372,6 +421,10 @@ namespace
         int      csn = 0;
         float    fa[3] = {}, fb[3] = {};            // beam: the farthest pair so far this frame
         float    fbest = -1.0f;
+        // v10: fire-missile particle spots (kFireTrail): a spot drawn for kStaticAfter seconds is a brazier
+        struct StaticSpot { float x, y, z; double first, last; };
+        StaticSpot spots[kMaxStatic];
+        int      nSpots = 0;
     };
     Live g_live[kMaxSlots];
     unsigned g_frameNo = 0;
@@ -397,6 +450,45 @@ namespace
 
     float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
+    // v10: a fire-missile particle (kFireTrail) is a world fire (a brazier, a campfire) when it keeps being
+    // drawn at the same spot: the spot's first sighting is remembered in the slot and the draw is dropped
+    // once it has been seen there for kStaticAfter seconds. A particle that moves (the flying missile, the
+    // hand's glow) makes a new spot every frame and is never dropped; the oldest-seen spot is forgotten
+    // when the slot has kMaxStatic of them.
+    bool FireSpotStatic(Live* L, const float p[3], double now)
+    {
+        int hit = -1;
+        const float r2 = kStaticRadius * kStaticRadius;
+        for (int i = 0; i < L->nSpots; ++i)
+        {
+            const float dx = L->spots[i].x - p[0], dy = L->spots[i].y - p[1], dz = L->spots[i].z - p[2];
+            if (dx * dx + dy * dy + dz * dz <= r2) { hit = i; break; }
+        }
+        if (hit < 0)
+        {
+            if (L->nSpots >= kMaxStatic)
+            {
+                int old = 0;
+                for (int i = 1; i < L->nSpots; ++i)
+                    if (L->spots[i].last < L->spots[old].last)
+                        old = i;
+                hit = old;
+            }
+            else
+                hit = L->nSpots++;
+            L->spots[hit].x = p[0];
+            L->spots[hit].y = p[1];
+            L->spots[hit].z = p[2];
+            L->spots[hit].first = now;
+            L->spots[hit].last = now;
+            return false;
+        }
+        if (now - L->spots[hit].last > 0.5)
+            L->spots[hit].first = now;   // a fire seen again after a pause starts its clock over
+        L->spots[hit].last = now;
+        return now - L->spots[hit].first >= kStaticAfter;
+    }
+
     // The night gate (v8): 0 by day, rising at [night] dusk and falling at dawn, 1 at night (sun.h's
     // NightWeight of the game clock's hour). Without the clock, 0: spell lights are a night effect only.
     float NightOn()
@@ -413,18 +505,22 @@ namespace
     // v9: the client clears the name at SPELLCAST_STOP (before the release swirls of the cast hand and
     // while the missile is still flying) and a channel may see a STOP between its channel events, so the
     // last known spell is kept for kCastGrace seconds after the name is cleared.
+    // v10: a channel is sent as "channel:warlock" (the warlock's drains and Health Funnel, told apart by
+    // the beam's texture) or "channel:other", because this client's channel bar text is the generic
+    // "正在引导" instead of the spell's name. The resolved state is a SpellId, kChannelWarlock,
+    // kChannelOther, or -1; every change of it is logged with the raw comfyCast text.
     constexpr double kCastGrace = 2.5;
     int CastSpell()
     {
         static int lastSpell = -1;
         static double lastAt = -1.0e30;
+        static int loggedState = -2;
         const char* n = CVarsCastName();
-        if (!n || !n[0])
-        {
-            if (lastSpell >= 0 && Now() - lastAt <= kCastGrace)
-                return lastSpell;
-            return -1;
-        }
+        if (!n)
+            n = "";
+        int state = -1;
+        if (n[0] && strncmp(n, "channel:", 8) == 0)
+            state = strcmp(n, "channel:warlock") == 0 ? kChannelWarlock : kChannelOther;
         struct CastName { int spell; const char* en; const char* zh; };
         static const CastName kCast[] = {
             { kFireball,       "Fireball",        "\xE7\x81\xAB\xE7\x90\x83\xE6\x9C\xAF" },   // 火球术
@@ -443,15 +539,43 @@ namespace
             { kMindFlay,       "Mind Flay",       "\xE7\xB2\xBE\xE7\xA5\x9E\xE9\x9E\xAD\xE7\xAC\x9E" },   // 精神鞭笞
             { kChainLightning, "Chain Lightning", "\xE9\x97\xAA\xE7\x94\xB5\xE9\x93\xBE" },   // 闪电链
         };
-        for (const CastName& c : kCast)
-            if (strcmp(n, c.en) == 0 || strcmp(n, c.zh) == 0)
+        if (state < 0)
+        {
+            for (const CastName& c : kCast)
+                if (strcmp(n, c.en) == 0 || strcmp(n, c.zh) == 0)
+                {
+                    state = c.spell;
+                    break;
+                }
+        }
+        int out;
+        if (state >= 0)
+        {
+            lastSpell = state;
+            lastAt = Now();
+            out = state;
+        }
+        else if (n[0])
+        {
+            lastSpell = -1;   // another spell's name: no grace from an older cast
+            out = -1;
+        }
+        else
+        {
+            out = (lastSpell >= 0 && Now() - lastAt <= kCastGrace) ? lastSpell : -1;
+        }
+        if (out != loggedState)
+        {
+            loggedState = out;
+            if (g_cfg.spelllight.log)
             {
-                lastSpell = c.spell;
-                lastAt = Now();
-                return c.spell;
+                const char* name = out < 0 ? "none"
+                    : out == kChannelWarlock ? "warlock channel"
+                    : out == kChannelOther ? "other channel" : kSpells[out].name;
+                Log("spelllight: cast state -> %s (comfyCast '%s')", name, n);
             }
-        lastSpell = -1;   // another spell's name: no grace from an older cast
-        return -1;
+        }
+        return out;
     }
 
     // The spell for a rule shared by a family of spells: the cast spell when it is one of them, else dflt.
@@ -475,7 +599,49 @@ namespace
         return true;
     }
 
-    // --- diagnostics (v2) ---------------------------------------------------------------------------
+    // Fixed-function draws with an identity world matrix may be in view space: the client's ribbon renderer
+    // builds its vertices in camera space (the Shadow Bolt hand swirl, the Drain Life beam), while its
+    // particle quads are in camera-relative world space. Try the view-space reading and keep it when its
+    // nearest vertex is nearer to the player than the world-space reading's (a spell effect starts at its
+    // caster). v4 took the view-space numbers for world positions: the hand swirl landed 80 yards up in the
+    // sky, the beam 75 yards past the player, and the missile light (their mean) vanished after launch.
+    bool AdjustViewSpace(float* pts, int np, const D3DMATRIX& world, bool hadVs, const float cam[3], bool haveCam,
+                         const float player[3], bool havePlayer)
+    {
+        if (hadVs || !NearIdentity(world) || !haveCam || !havePlayer)
+            return false;
+        float vp[kMaxPts * 3];
+        for (int i = 0; i < np; ++i)
+        {
+            float o[3];
+            if (!LampViewToCamRel(&pts[i * 3], o))
+                return false;
+            vp[i * 3] = o[0];
+            vp[i * 3 + 1] = o[1];
+            vp[i * 3 + 2] = o[2];
+        }
+        auto nearest = [&](const float* p) -> float
+        {
+            float best = 1e30f;
+            for (int i = 0; i < np; ++i)
+            {
+                const float dx = p[i * 3] + cam[0] - player[0], dy = p[i * 3 + 1] + cam[1] - player[1],
+                            dz = p[i * 3 + 2] + cam[2] - player[2];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best)
+                    best = d2;
+            }
+            return best;
+        };
+        if (nearest(vp) < nearest(pts))
+        {
+            memcpy(pts, vp, sizeof(float) * 3 * np);
+            return true;
+        }
+        return false;
+    }
+
+    // --- diagnostics (v2; v10: distance and the rejecting flag) -------------------------------------
     unsigned g_nAdd = 0;                 // additive draws that passed the gate
     unsigned g_nGate = 0;                // draws seen at all (non-zero vertex count)
     unsigned g_nTexNeg1 = 0, g_nTexNeg2 = 0, g_nNoTex = 0;
@@ -483,6 +649,7 @@ namespace
     unsigned g_nMatched = 0;
     unsigned g_nRole[kSpellCount][3] = {};
     unsigned g_nPtsFail = 0, g_nCamFail = 0, g_nNearFail = 0, g_nNoSlot = 0;
+    unsigned g_nStaticDrop = 0;          // v10: fire particles dropped as static world fires (braziers)
     unsigned g_nGathered = 0;
     unsigned g_diagLogged = 0;
     unsigned g_diagWin = 0;                        // lines written in this 30 s window
@@ -490,8 +657,10 @@ namespace
 
     // One line per distinct draw signature per session (the texture by its top-mip hash, so the same texture
     // is the same line across sessions), at most 400 lines per 30 s window. A signature the budget turned
-    // away is not marked seen and is logged in a later window.
-    void DiagDraw(const char* kind, UINT nv, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
+    // away is not marked seen and is logged in a later window. v10: the line carries the draw's distance
+    // from the player, probed once (the same LampDrawPoints call the matched path makes) per new signature.
+    void DiagDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv, const void* upData, UINT upStride,
+                  const char* kind, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
                   unsigned long long vbHash, IDirect3DBaseTexture9* tex, UINT tw, UINT th, unsigned fmt, int ti,
                   DWORD blend, DWORD src, DWORD dst, DWORD zw, const char* verdict)
     {
@@ -509,11 +678,54 @@ namespace
             g_diagSeen.clear();
         ++g_diagLogged;
         ++g_diagWin;
+        float dist = -1.0f;
+        if (dev && nv)
+        {
+            D3DMATRIX world;
+            dev->lpVtbl->GetTransform(dev, D3DTS_WORLD, &world);
+            IDirect3DVertexShader9* vs2 = nullptr;
+            if (FAILED(dev->lpVtbl->GetVertexShader(dev, &vs2)))
+                vs2 = nullptr;
+            LampDraw ld = {};
+            ld.indexed = indexed;
+            ld.first = upData ? 0 : first;
+            ld.nv = nv;
+            ld.up = upData;
+            ld.upStride = upStride;
+            ld.world = &world;
+            ld.vs = vs2;
+            float p[kMaxPts * 3];
+            int np = 0;
+            if (LampDrawPoints(dev, ld, p, kMaxPts, &np) && np > 0)
+            {
+                float cam[3], player[3];
+                const bool haveCam = ClientCamera(cam);
+                const bool havePlayer = ClientPlayer(player, nullptr);
+                AdjustViewSpace(p, np, world, vs2 != nullptr, cam, haveCam, player, havePlayer);
+                if (haveCam && havePlayer)
+                {
+                    float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+                    for (int i = 0; i < np; ++i)
+                    {
+                        cx += p[i * 3];
+                        cy += p[i * 3 + 1];
+                        cz += p[i * 3 + 2];
+                    }
+                    cx /= static_cast<float>(np);
+                    cy /= static_cast<float>(np);
+                    cz /= static_cast<float>(np);
+                    const float dx = cx + cam[0] - player[0], dy = cy + cam[1] - player[1], dz = cz + cam[2] - player[2];
+                    dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                }
+            }
+            if (vs2)
+                vs2->lpVtbl->Release(vs2);
+        }
         Log("spelllight: draw %s nv=%u %s%s vb=%u stride=%u geo=%s vbh=0x%016llX tex %ux%u fmt=%u hash=0x%016llX spelltex=%d(%s) "
-            "blend=%u src=%u dst=%u zw=%u -> %s",
+            "blend=%u src=%u dst=%u zw=%u dist=%.1f -> %s",
             kind, nv, vs ? "shader" : "fixed", up ? " UP" : "", vbVerts, stride,
             geo >= 0 ? SpellGeoName(geo) : "-", vbHash, tw, th, fmt, hash, ti,
-            ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not in table" : "deferred", blend, src, dst, zw, verdict);
+            ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not in table" : "deferred", blend, src, dst, zw, dist, verdict);
     }
 }
 
@@ -647,7 +859,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     if (nc == 0)
     {
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, vs != nullptr,
+        DiagDraw(dev, indexed, first, nv, up, upStride,
+                 indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), vs != nullptr,
                  up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw, "no rule");
         if (tex)
             tex->lpVtbl->Release(tex);
@@ -675,7 +888,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (!ok || np <= 0)
     {
         ++g_nPtsFail;
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
+        DiagDraw(dev, indexed, first, nv, up, upStride,
+                 indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), hadVs,
                  up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw,
                  "MATCH but LampDrawPoints read no vertex");
         if (vs)
@@ -691,50 +905,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     float player[3];
     const bool havePlayer = ClientPlayer(player, nullptr);
 
-    // Fixed-function draws with an identity world matrix may be in view space: the client's ribbon renderer
-    // builds its vertices in camera space (the Shadow Bolt hand swirl, the Drain Life beam), while its
-    // particle quads are in camera-relative world space. Try the view-space reading and keep it when its
-    // nearest vertex is nearer to the player than the world-space reading's (a spell effect starts at its
-    // caster). v4 took the view-space numbers for world positions: the hand swirl landed 80 yards up in the
-    // sky, the beam 75 yards past the player, and the missile light (their mean) vanished after launch.
-    bool viewSpace = false;
-    if (!hadVs && NearIdentity(world) && haveCam && havePlayer)
-    {
-        float vp[kMaxPts * 3];
-        bool okv = true;
-        for (int i = 0; i < np && okv; ++i)
-        {
-            float o[3];
-            okv = LampViewToCamRel(&pts[i * 3], o);
-            if (okv)
-            {
-                vp[i * 3] = o[0];
-                vp[i * 3 + 1] = o[1];
-                vp[i * 3 + 2] = o[2];
-            }
-        }
-        if (okv)
-        {
-            auto nearest = [&](const float* p) -> float
-            {
-                float best = 1e30f;
-                for (int i = 0; i < np; ++i)
-                {
-                    const float dx = p[i * 3] + cam[0] - player[0], dy = p[i * 3 + 1] + cam[1] - player[1],
-                                dz = p[i * 3 + 2] + cam[2] - player[2];
-                    const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < best)
-                        best = d2;
-                }
-                return best;
-            };
-            if (nearest(vp) < nearest(pts))
-            {
-                memcpy(pts, vp, sizeof(float) * 3 * np);
-                viewSpace = true;
-            }
-        }
-    }
+    const bool viewSpace = AdjustViewSpace(pts, np, world, hadVs, cam, haveCam, player, havePlayer);
 
     // The draw's own centre (camera-relative).
     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
@@ -775,7 +946,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     // Pick the first candidate whose flags pass. v9: the shared-effect rules only fire while their own
     // spell is cast (CastSpell() with its grace period); a rule for another spell is skipped, never given
     // the rule's default spell (v8's purple Shadow Bolt flash on a Frostbolt release, green Drain Life on
-    // a Drain Soul channel).
+    // a Drain Soul channel). v10: a warlock channel is kChannelWarlock and the beam's texture picks the
+    // drain; no missile light is placed beyond kMissileRadius yards; the first rejected candidate's flag
+    // goes into the draw log.
     int castNow = -3;
     auto cast = [&]() -> int
     {
@@ -784,6 +957,15 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return castNow;
     };
     int rule = -1;
+    char why[160] = "";
+    auto reject = [&](const char* s)
+    {
+        if (!why[0])
+        {
+            strncpy(why, s, sizeof(why) - 1);
+            why[sizeof(why) - 1] = 0;
+        }
+    };
     for (int i = 0; i < nc; ++i)
     {
         const Rule& R = kRules[cand[i]];
@@ -791,30 +973,87 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         {
             const int cs = cast();
             if (cs != kFireball && cs != kPyroblast && cs != kSoulFire)
+            {
+                reject("kCastFire: not casting Fireball / Pyroblast / Soul Fire");
                 continue;
+            }
         }
         if (R.flags & kCastShadow)
         {
             const int cs = cast();
             if (cs != kShadowBolt && cs != kFrostbolt)
+            {
+                reject("kCastShadow: not casting Shadow Bolt / Frostbolt");
                 continue;
+            }
         }
         if (R.flags & kCastDrain)
         {
             const int cs = cast();
-            if (cs != kDrainLife && cs != kDrainSoul)
+            if (cs != kDrainLife && cs != kDrainSoul && cs != kHealthFunnel && cs != kChannelWarlock)
+            {
+                reject("kCastDrain: not a warlock channel");
                 continue;
+            }
+        }
+        if (R.flags & kDrainGlow)
+        {
+            const int cs = cast();
+            if (cs != kDrainLife && cs != kDrainSoul && cs != kChannelWarlock)
+            {
+                reject("kDrainGlow: not a warlock channel");
+                continue;
+            }
+        }
+        if (R.flags & kPurpleBeam)
+        {
+            const int cs = cast();
+            if (cs != kMindFlay && cs != kDrainSoul && cs != kChannelWarlock)
+            {
+                reject("kPurpleBeam: not a warlock channel or Mind Flay");
+                continue;
+            }
+        }
+        if (R.flags & kManaBeam)
+        {
+            const int cs = cast();
+            if (cs != kDrainMana && cs != kChannelWarlock)
+            {
+                reject("kManaBeam: not a warlock channel");
+                continue;
+            }
+        }
+        if (R.flags & kRedBeam)
+        {
+            const int cs = cast();
+            if (cs != kHealthFunnel && cs != kChannelWarlock)
+            {
+                reject("kRedBeam: not Health Funnel or a warlock channel");
+                continue;
+            }
         }
         if ((R.flags & kCastArcane) && cast() != kArcaneMissiles)
+        {
+            reject("kCastArcane: not channeling Arcane Missiles");
             continue;
+        }
         if ((R.flags & kCastFrost) && cast() != kFrostbolt)
+        {
+            reject("kCastFrost: not casting Frostbolt");
             continue;
+        }
         if ((R.flags & kFixed) && vbVerts != 0)
+        {
+            reject("kFixed: vertex-buffer draw");
             continue;
+        }
         if ((R.flags & kNearBeam) && !(nearDist >= 0.0f && nearDist <= kBeamNearRadius))
         {
             if (nearDist >= 0.0f)
                 ++g_nNearFail;
+            char one[64];
+            snprintf(one, sizeof(one), "kNearBeam: nearest vertex %.1f yd away", nearDist);
+            reject(one);
             continue;
         }
         if (R.flags & kNearPlayer)
@@ -823,6 +1062,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             {
                 if (distPlayer >= 0.0f)
                     ++g_nNearFail;
+                char one[64];
+                snprintf(one, sizeof(one), "kNearPlayer: centre %.1f yd away", distPlayer);
+                reject(one);
                 continue;
             }
         }
@@ -830,6 +1072,17 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         {
             if (distPlayer >= 0.0f)
                 ++g_nNearFail;
+            char one[64];
+            snprintf(one, sizeof(one), "kHandTight: centre %.1f yd away", distPlayer);
+            reject(one);
+            continue;
+        }
+        const int role0 = ((R.flags & kRoleByPlayer) && !nearby) ? kMissile : R.role;
+        if (role0 == kMissile && !(distPlayer >= 0.0f && distPlayer <= kMissileRadius))
+        {
+            char one[64];
+            snprintf(one, sizeof(one), "kMissileRadius: centre %.1f yd away", distPlayer);
+            reject(one);
             continue;
         }
         rule = cand[i];
@@ -837,9 +1090,11 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     if (rule < 0)
     {
-        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
-                 up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw,
-                 "rule candidate rejected by its flags (not near the player)");
+        char verdict[224];
+        snprintf(verdict, sizeof(verdict), "rule candidate rejected by %s", why[0] ? why : "its flags");
+        DiagDraw(dev, indexed, first, nv, up, upStride,
+                 indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), hadVs,
+                 up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw, verdict);
         if (vs)
             vs->lpVtbl->Release(vs);
         if (tex)
@@ -861,7 +1116,20 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     else if (R.flags & kCastShadow)
         spell = CastAmong(kShadowBolt, kShadowBolt, kFrostbolt);
     else if (R.flags & kCastDrain)
-        spell = CastAmong(kDrainLife, kDrainLife, kDrainSoul);
+    {
+        // v10: SoulBeam — Health Funnel when the addon named it, Drain Soul when that was named, otherwise
+        // Drain Life (the warlock channel).
+        const int cs = CastSpell();
+        spell = cs == kHealthFunnel ? kHealthFunnel : cs == kDrainSoul ? kDrainSoul : kDrainLife;
+    }
+    else if (R.flags & kDrainGlow)
+        spell = CastSpell() == kDrainSoul ? kDrainSoul : kDrainLife;
+    else if (R.flags & kPurpleBeam)
+        spell = CastSpell() == kMindFlay ? kMindFlay : kDrainSoul;
+    else if (R.flags & kManaBeam)
+        spell = kDrainMana;
+    else if (R.flags & kRedBeam)
+        spell = kHealthFunnel;
     if (spell < 0 || spell >= kSpellCount)
         spell = R.spell;
     const int role = ((R.flags & kRoleByPlayer) && !nearby) ? kMissile : R.role;
@@ -901,9 +1169,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         ++g_nNoSlot;
         return;
     }
-    if (L->seen <= 0.0 || now - L->seen >= kFadeOut)
-        L->born = now;   // a new cast after the last one faded
-    L->seen = now;
+    // v10: a static world fire (kFireTrail) is dropped before it refreshes the light, so it never keeps a
+    // light alive; L->seen is set only by the draws that actually place the light.
+    const bool wasAlive = L->seen > 0.0 && now - L->seen < kFadeOut;
     if (L->frame != g_frameNo)
     {
         L->frame = g_frameNo;
@@ -916,6 +1184,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
 
     if (role == kBeam)
     {
+        if (!wasAlive)
+            L->born = now;   // a new cast after the last one faded
+        L->seen = now;
         // This draw's two farthest vertices; the beam is the farthest pair over the whole frame.
         int ia = 0, ib = np > 1 ? 1 : 0;
         float best = -1.0f;
@@ -967,6 +1238,20 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             wy = pts[lead * 3 + 1] + cam[1];
             wz = pts[lead * 3 + 2] + cam[2];
         }
+        // v10: the HD fireball / pyroblast missile is drawn as fire particles; the same textures are drawn
+        // by every brazier and campfire. A spot that stays put for kStaticAfter seconds is a world fire.
+        if (R.flags & kFireTrail)
+        {
+            const float wp[3] = { wx, wy, wz };
+            if (FireSpotStatic(L, wp, now))
+            {
+                ++g_nStaticDrop;
+                return;
+            }
+        }
+        if (!wasAlive)
+            L->born = now;   // a new cast after the last one faded
+        L->seen = now;
         L->sx += wx;
         L->sy += wy;
         L->sz += wz;
@@ -1126,18 +1411,18 @@ void SpellLightFrameBegin()
     if (g_cfg.spelllight.enabled)
     {
         // v8: the night gate's changes, once each, in the log (hour and weight), so a test's log shows
-        // whether the lights were on or off and why.
+        // whether the lights were on or off and why. v10: also logged at start (and when the clock is not
+        // readable yet).
         static int lastNight = -1;
         const int on = night > 0.0f ? 1 : 0;
         if (on != lastNight)
         {
-            if (lastNight >= 0)
-            {
-                float hour = -1.0f;
-                ClientHour(hour);
+            float hour = -1.0f;
+            if (!ClientHour(hour))
+                Log("spelllight: night: no game clock yet (spell lights off)");
+            else
                 Log("spelllight: %s (hour %.2f, night weight %.2f)", on ? "night: spell lights on" : "day: spell lights off",
                     hour, night);
-            }
             lastNight = on;
         }
     }
@@ -1174,13 +1459,13 @@ void SpellLightFrameBegin()
             }
             Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
                 "vb %u geo hits %u lock fails %u; tex none %u not-spell %u deferred %u; matched %u (%s), read fails %u, flag rejects "
-                "%u, camera fails %u, no slot %u; live lights %d, gathered %u",
+                "%u, static drops %u, camera fails %u, no slot %u; live lights %d, gathered %u",
                 g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, SpellAboveVbLockFails(), g_nNoTex,
-                g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live,
+                g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nStaticDrop, g_nCamFail, g_nNoSlot, live,
                 g_nGathered);
         }
         g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
-        g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
+        g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = 0;
         for (auto& row : g_nRole)
             for (unsigned& r : row)
                 r = 0;
@@ -1199,7 +1484,7 @@ void SpellLightReset()
     g_diagLogged = 0;
     g_diagWin = 0;
     g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
-    g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
+    g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = 0;
     for (auto& row : g_nRole)
         for (unsigned& r : row)
             r = 0;
