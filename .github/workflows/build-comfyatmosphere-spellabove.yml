@@ -92,6 +92,23 @@ jobs:
           grep -n "GeoVertsKnown" comfyatmosphere/src/spelllight.cpp
           grep -n "SpellTexFingerprint" comfyatmosphere/src/spelltex.h comfyatmosphere/src/spelltex.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "hash=0x%016llX" comfyatmosphere/src/spelllight.cpp
+          # v9: fixed vertex-buffer lock, per-spell fallbacks and cast gating.
+          grep -n "SpellAboveVbLockFails" comfyatmosphere/src/spellabove.h comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "vbh=0x%016llX" comfyatmosphere/src/spelllight.cpp
+          grep -n "VbvOk" comfyatmosphere/src/spelllight.cpp
+          grep -n "kCastGrace" comfyatmosphere/src/spelllight.cpp
+          grep -n "kCastArcane" comfyatmosphere/src/spelllight.cpp
+          grep -n "kCastFrost" comfyatmosphere/src/spelllight.cpp
+          grep -n "kFixed" comfyatmosphere/src/spelllight.cpp
+          grep -n "kNearBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "EarthElementalTotem" comfyatmosphere/src/spelllight.cpp
+          grep -n "green_glow2" comfyatmosphere/src/spelllight.cpp
+          grep -n "lightningball_green" comfyatmosphere/src/spelllight.cpp
+          grep -n "shockwave4white" comfyatmosphere/src/spelllight.cpp
+          grep -n "cyan_glow3" comfyatmosphere/src/spelllight.cpp
+          grep -n "ribbonblur1bea_purple" comfyatmosphere/src/spelllight.cpp
+          grep -n "zap1b" comfyatmosphere/src/spelllight.cpp
+          grep -n "CastNameFromArgs" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
