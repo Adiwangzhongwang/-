@@ -508,6 +508,7 @@ void LoadSettings(const wchar_t* ini)
     s.spelllight.surface   = Clamp(GetF(kSpellLight, L"surface",   s.spelllight.surface,   ini), 0.0f, 300.0f);
     s.spelllight.reach     = Clamp(GetF(kSpellLight, L"reach",     s.spelllight.reach,     ini), 25.0f, 400.0f);
     s.spelllight.log       = GetB(kSpellLight, L"log",             s.spelllight.log,       ini);
+    s.spelllight.blockOthers = GetB(kSpellLight, L"blockOthers",   s.spelllight.blockOthers, ini);
 
     s.colour.enabled = GetB(kColour, L"enabled", s.colour.enabled, ini);
     s.lighthouse.enabled = GetB(kLighthouse, L"enabled", s.lighthouse.enabled, ini);
