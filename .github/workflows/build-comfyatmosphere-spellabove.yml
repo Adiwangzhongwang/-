@@ -16,6 +16,9 @@ name: build-comfyatmosphere-spellabove
 # Dials: [spelllight] enabled / intensity / hand / missile / beam / surface / reach / log.
 # Other spells follow on the same logic once these two are confirmed in game.
 #
+# v12 (2026-12-31): the "屏蔽他人技能" checkbox (comfySpellLightOthers, right of 技能光照; [spelllight]
+# blockOthers, default 1): on = only the player's own cast lights up; off = other units' spell effects
+# light up too whether or not the player is casting (the hook watches every frame at night then).
 # v11 (2026-12-31): the per-draw hook is gated per frame (g_watch: only while the player casts/channels a
 # known spell or a light is alive); night weight and cast state taken once a frame.
 # v10 (2026-12-31): channels sent by class (channel:warlock / named single-channel spells), HD fireball
@@ -145,6 +148,15 @@ jobs:
           grep -n "g_nightOn" comfyatmosphere/src/spelllight.cpp
           grep -n "if (!g_watch)" comfyatmosphere/src/spelllight.cpp
           grep -n "v11 (2026-12-31)" comfyatmosphere/src/spelllight.cpp
+          # v12: the "屏蔽他人技能" switch (blockOthers).
+          grep -n "v12 (2026-12-31)" comfyatmosphere/src/spelllight.cpp
+          grep -n "OwnCastOk" comfyatmosphere/src/spelllight.cpp
+          grep -n "RuleSpell" comfyatmosphere/src/spelllight.cpp
+          grep -n "onlyOwn" comfyatmosphere/src/spelllight.cpp
+          grep -n "blockOthers" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/spelllight.cpp comfyatmosphere/comfyatmos.ini
+          grep -n "kSpellLightOthers" comfyatmosphere/src/cvars.cpp
+          grep -n "comfySpellLightOthers" comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          grep -n "屏蔽他人技能" comfyatmosphere/comfyatmos.ini comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
