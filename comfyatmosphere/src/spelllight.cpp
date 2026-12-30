@@ -27,6 +27,18 @@
 //   - fixed-function particles drawn through DrawIndexedPrimitiveUP are read from vertex 0 (v1 offset the
 //     vertices by the minimum index).
 //
+// v4 (2026-12-31): the v3 log showed that this client draws Shadow Bolt and Drain Life with its own HD
+// textures and models, none of which is in spelltex/spellgeo (the baked tables come from the files, the live
+// vertex data and the patch textures differ). The v3 draw log named them by their top-mip fingerprint:
+//   Shadow Bolt  a 98-vertex skinned mesh (skull / purple_glow / blue_glow2 / runefrost), purple_glow2
+//                ribbons (4..144 vertices), a 32x32 texture 0xFB45... on a 48-vertex mesh
+//   Drain Life   a fixed-function ribbon (6..26 vertices) with a 256x64 texture 0x3AEF..., a 128x128 glow
+//                0x20EE... at its ends
+// so rules can now name a texture outside the table by its fingerprint hash (SpellTexFingerprint), and a
+// rule with kRoleByPlayer is the casting hand while its centre is within kHandRadius yards of the player and
+// the flying bolt once it is away (the same model serves both). The table-named rules stay for other clients.
+// The 30 s stats line now tallies Shadow Bolt hand / missile and Drain Life beam.
+//
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
 // spell's own colours: a glow colour for the air and a surface colour for the ground and bodies near it.
@@ -81,34 +93,58 @@ namespace
     constexpr int kSpellCount = static_cast<int>(sizeof(kSpells) / sizeof(kSpells[0]));
 
     // Rule flags.
-    constexpr unsigned kNearPlayer = 1;   // the draw's centre must be within kHandRadius yards of the player
-    constexpr unsigned kAfterFire  = 2;   // only while the fire1a2 hand particles were seen in the last kFireWindow s
+    constexpr unsigned kNearPlayer   = 1;   // the draw's centre must be within kHandRadius yards of the player
+    constexpr unsigned kAfterFire    = 2;   // only while the fire1a2 hand particles were seen in the last kFireWindow s
+    constexpr unsigned kRoleByPlayer = 4;   // hand while its centre is near the player, missile once it is away
     constexpr float    kHandRadius = 3.0f;
     constexpr double   kFireWindow = 0.5;
 
-    // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture name
-    // (spelltex.cpp), optionally only at a vertex count (v0, or v0/v1: a draw or its vertex buffer).
-    // v0 = 0: any vertex count (fixed-function particle quads).
+    // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
+    // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
+    // the owner's client draws its own HD spell textures, which are not in the table. Optionally only at a
+    // vertex count (v0, or v0/v1: a draw or its vertex buffer) and, for a model, only from a vertex buffer of
+    // vbv vertices (the client's 98-vertex missile is deathcoil_missile.m2's vertex count, but its vertex
+    // data hashes differently from the table's).
     struct Rule
     {
-        int         spell;
-        int         role;
-        const char* geo;
-        const char* tex;
-        unsigned    v0, v1;
-        unsigned    flags;
-        int         geoIdx = -2;   // resolved from the tables on first use: -2 unset, -1 absent
-        int         texIdx = -2;
+        int          spell;
+        int          role;
+        const char*  geo;
+        const char*  tex;
+        unsigned long long hash;
+        unsigned     v0, v1;
+        unsigned     vbv;
+        unsigned     flags;
+        int          geoIdx = -2;   // resolved from the tables on first use: -2 unset, -1 absent
+        int          texIdx = -2;
     };
     Rule kRules[] = {
-        // Shadow Bolt: the precast hand particles (dark texture fire1a2), and as a fallback its 4-vertex
+        // --- Shadow Bolt ---
+        // Other clients: the precast hand particles (dark texture fire1a2), and as a fallback its 4-vertex
         // shockwave10 quads only while fire1a2 is also around and only right at the player; the flying bolt.
-        { 0, kHand,    nullptr, "fire1a2", 0, 0, 0 },
-        { 0, kHand,    nullptr, "shockwave10", 4, 4, kNearPlayer | kAfterFire },
-        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0, 0, 0 },
-        // Drain Life: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
-        { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0, 0, 0 },
-        { 1, kBeam,    nullptr, "ribbonne1", 0, 0, 0 },
+        { 0, kHand,    nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
+        { 0, kHand,    nullptr, "shockwave10", 0ULL, 4, 4, 0, kNearPlayer | kAfterFire },
+        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
+        // This client (v4, read off the 2026-12-31 log): the bolt is a 98-vertex skinned mesh drawn with
+        // skull / purple_glow / blue_glow2 / runefrost; the casting hand's swirl and the bolt's trail are
+        // purple_glow2 fixed-function ribbons (4..144 vertices, 2 a step); a 32x32 texture outside the table
+        // (fingerprint 0xFB45...) on a 48-vertex model is the swirl's core. Near the player they are the hand,
+        // away from the player they are the flying bolt.
+        { 0, kHand,    nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
+        { 0, kHand,    nullptr, "purple_glow",  0ULL, 0, 0, 98, kRoleByPlayer },
+        { 0, kHand,    nullptr, "blue_glow2",   0ULL, 0, 0, 98, kRoleByPlayer },
+        { 0, kHand,    nullptr, "skull",        0ULL, 0, 0, 98, kRoleByPlayer },
+        { 0, kHand,    nullptr, "runefrost",    0ULL, 0, 0, 98, kRoleByPlayer },
+        { 0, kHand,    nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 0, kRoleByPlayer },
+        // --- Drain Life ---
+        // Other clients: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
+        { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
+        { 1, kBeam,    nullptr, "ribbonne1", 0ULL, 0, 0, 0, 0 },
+        // This client: the beam is a fixed-function ribbon (2 vertices a step, 6..26 vertices) with a 256x64
+        // texture outside the table (fingerprint 0x3AEF...), and a 128x128 glow (fingerprint 0x20EE...) at
+        // its ends.
+        { 1, kBeam,    nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, 0 },
+        { 1, kBeam,    nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, 0 },
     };
     constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
     bool g_tablesReady = false;
@@ -212,7 +248,8 @@ namespace
     unsigned g_nGate = 0;                // draws seen at all (non-zero vertex count)
     unsigned g_nTexNeg1 = 0, g_nTexNeg2 = 0, g_nNoTex = 0;
     unsigned g_nVbHash = 0, g_nGeoFound = 0;
-    unsigned g_nMatched = 0, g_nRule[kRuleCount] = {};
+    unsigned g_nMatched = 0;
+    unsigned g_nRole[kSpellCount][3] = {};
     unsigned g_nPtsFail = 0, g_nCamFail = 0, g_nNearFail = 0, g_nNoSlot = 0;
     unsigned g_nGathered = 0;
     unsigned g_diagLogged = 0;
@@ -346,7 +383,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (geo >= 0)
         ++g_nGeoFound;
 
-    // Which rules fit this draw.
+    // Which rules fit this draw. A texture outside the spelltex table is identified by its top-mip
+    // fingerprint (SpellTexIndex has just read it, so the fingerprint is already cached).
+    const unsigned long long fp = (tex && ti < 0) ? SpellTexFingerprint(tex) : 0ULL;
     int cand[kRuleCount];
     int nc = 0;
     for (int r = 0; r < kRuleCount; ++r)
@@ -354,6 +393,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         const Rule& R = kRules[r];
         bool hit = false;
         if (R.geoIdx >= 0 && geo == R.geoIdx)
+            hit = true;
+        if (!hit && R.hash && fp == R.hash)
             hit = true;
         if (!hit && R.texIdx >= 0 && ti == R.texIdx)
         {
@@ -365,6 +406,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 hit = countOk(nv) || countOk(vbVerts);
             }
         }
+        if (hit && R.vbv && vbVerts != R.vbv)
+            hit = false;
         if (!hit)
             continue;
         if ((R.flags & kAfterFire) && now - g_fireSeen >= kFireWindow)
@@ -427,6 +470,13 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     const bool haveCam = ClientCamera(cam);
     float player[3];
     const bool havePlayer = ClientPlayer(player, nullptr);
+    float distPlayer = -1.0f;
+    if (haveCam && havePlayer)
+    {
+        const float dx = cx + cam[0] - player[0], dy = cy + cam[1] - player[1], dz = cz + cam[2] - player[2];
+        distPlayer = sqrtf(dx * dx + dy * dy + dz * dz);
+    }
+    const bool nearby = distPlayer >= 0.0f && distPlayer <= kHandRadius;
 
     // Pick the first candidate whose flags pass.
     int rule = -1;
@@ -435,12 +485,10 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         const Rule& R = kRules[cand[i]];
         if (R.flags & kNearPlayer)
         {
-            if (!havePlayer || !haveCam)
-                continue;
-            const float dx = cx + cam[0] - player[0], dy = cy + cam[1] - player[1], dz = cz + cam[2] - player[2];
-            if (dx * dx + dy * dy + dz * dz > kHandRadius * kHandRadius)
+            if (!nearby)
             {
-                ++g_nNearFail;
+                if (distPlayer >= 0.0f)
+                    ++g_nNearFail;
                 continue;
             }
         }
@@ -464,17 +512,19 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         tex->lpVtbl->Release(tex);
 
     const Rule& R = kRules[rule];
+    const int role = ((R.flags & kRoleByPlayer) && !nearby) ? kMissile : R.role;
     const SpellDef& S = kSpells[R.spell];
-    const char* roleName = R.role == kHand ? "hand" : R.role == kMissile ? "missile" : "beam";
+    const char* roleName = role == kHand ? "hand" : role == kMissile ? "missile" : "beam";
     ++g_nMatched;
-    ++g_nRule[rule];
+    ++g_nRole[R.spell][role];
     if (!g_ruleLogged[rule])
     {
         g_ruleLogged[rule] = true;
-        Log("spelllight: %s %s matched by %s (geo %s, tex %s): %u verts, %d points read, %s draw",
-            S.name, roleName, R.geoIdx >= 0 && geo == R.geoIdx ? "model" : "texture",
-            geo >= 0 ? SpellGeoName(geo) : "-", ti >= 0 ? SpellTexName(ti) : "-", nv, np,
-            hadVs ? "shader" : "fixed-function");
+        Log("spelllight: %s %s matched by %s (geo %s, tex %s, hash 0x%016llX): %u verts, %d points read, %s draw, "
+            "%.1f yd from the player",
+            S.name, roleName, R.geoIdx >= 0 && geo == R.geoIdx ? "model" : R.hash ? "texture fingerprint" : "texture",
+            geo >= 0 ? SpellGeoName(geo) : "-", ti >= 0 ? SpellTexName(ti) : "-", fp, nv, np,
+            hadVs ? "shader" : "fixed-function", distPlayer);
     }
     else if (g_cfg.spelllight.log)
     {
@@ -482,8 +532,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (now - lastLog > 0.5)
         {
             lastLog = now;
-            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f)", S.name,
-                roleName, nv, np, cx, cy, cz);
+            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f), %.1f yd from the player",
+                S.name, roleName, nv, np, cx, cy, cz, distPlayer);
         }
     }
     if (!haveCam)
@@ -493,7 +543,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return;
     }
 
-    Live* L = SlotOf(R.spell, R.role);
+    Live* L = SlotOf(R.spell, role);
     if (!L)
     {
         ++g_nNoSlot;
@@ -510,7 +560,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         L->fbest = -1.0f;
     }
 
-    if (R.role == kBeam)
+    if (role == kBeam)
     {
         // This draw's two farthest vertices; the beam is the farthest pair over the whole frame.
         int ia = 0, ib = np > 1 ? 1 : 0;
@@ -682,16 +732,18 @@ void SpellLightFrameBegin()
         if (g_nGate || g_nAdd || g_nMatched || g_nGathered)
         {
             Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
-                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (hand %u/%u missile %u beam %u/%u), "
-                "read fails %u, flag rejects %u, camera fails %u, no slot %u; live lights %d, gathered %u",
+                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (%s hand %u missile %u, "
+                "%s beam %u), read fails %u, flag rejects %u, camera fails %u, no slot %u; live lights %d, gathered %u",
                 g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, g_nNoTex,
-                g_nTexNeg1, g_nTexNeg2, g_nMatched, g_nRule[0], g_nRule[1], g_nRule[2], g_nRule[3], g_nRule[4],
-                g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live, g_nGathered);
+                g_nTexNeg1, g_nTexNeg2, g_nMatched, kSpells[0].name, g_nRole[0][kHand], g_nRole[0][kMissile],
+                kSpells[1].name, g_nRole[1][kBeam], g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live,
+                g_nGathered);
         }
         g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
         g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
-        for (unsigned& r : g_nRule)
-            r = 0;
+        for (auto& row : g_nRole)
+            for (unsigned& r : row)
+                r = 0;
         g_diagWin = 0;
     }
 }
@@ -710,6 +762,7 @@ void SpellLightReset()
     g_diagWin = 0;
     g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
     g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
-    for (unsigned& r : g_nRule)
-        r = 0;
+    for (auto& row : g_nRole)
+        for (unsigned& r : row)
+            r = 0;
 }
