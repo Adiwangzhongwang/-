@@ -522,7 +522,7 @@ bool SpellLightWantsVerts(int texIndex, unsigned verts, unsigned drawVerts, bool
 void SpellLightNoteModel(int texIndex, unsigned verts, unsigned drawVerts, int geoDef, const float* vsConsts,
                          unsigned floats, const void* vdata, unsigned vcount, unsigned vstride)
 {
-    if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light || !vsConsts)
+    if (!g_cfg.master || !g_cfg.spellabove.light || !vsConsts)
         return;
 
     // --- Named skills first (2026-12-30, 技能 3D 光照) ------------------------------------------------
@@ -613,7 +613,7 @@ void SpellLightNoteModel(int texIndex, unsigned verts, unsigned drawVerts, int g
 
 void SpellLightNoteParticle(int texIndex, const void* verts, unsigned count, unsigned stride, const D3DMATRIX& world)
 {
-    if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light || !verts || !count || stride < 12)
+    if (!g_cfg.master || !g_cfg.spellabove.light || !verts || !count || stride < 12)
         return;
     // Drain Life's beam drawn fixed-function (a ribbon): its longest vertex span is the segment. Only the
     // ribbon textures (ribbonne1, acidsplash1); clouds8x8 is shared by many spells' cloud particles.
@@ -663,7 +663,7 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
     const bool havePlayer = ClientPlayer(pp);
     if (havePlayer)
         pp[2] += 1.2f;
-    if (g_cfg.master && g_cfg.spellabove.enabled && g_cfg.spellabove.light)
+    if (g_cfg.master && g_cfg.spellabove.light)
     {
         for (int i = 0; i < g_nSight; ++i)
         {

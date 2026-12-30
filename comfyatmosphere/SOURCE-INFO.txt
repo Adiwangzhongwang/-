@@ -12,7 +12,8 @@ ported onto this tree:
                    (DeathCoil_Missile, 98 vertices): 主色 #944DFF + 核心高光 #D4B8FF
       Drain Life   channeled beam (LifeDrain_Missile, 26 vertices; or a fixed-function ribbon) sampled
                    along the segment: 主色 #5CFF6E
-  - spellabove.cpp: notes the spell lights in CaptureDraw (VS constants + the draw's vertices)
+  - spells.cpp: notes the spell lights in SpellsHold* (the held additive draws, spellsOnTop kept as it is);
+    spellabove.cpp calls SpellLightFrameBegin / SpellLightReset
   - lampglow.cpp/.h, lamps.h: LampGlowDayScale(), SpellLightGather, L.spell gains and soft N.L
   - config.h/.cpp: [spellabove] light, lightGlow, lightSurface, lightReach, lightDayFull
   - cvars.cpp: comfySpellLight, comfySpellLightGlow, comfySpellLightSurface, comfySpellLightReach,

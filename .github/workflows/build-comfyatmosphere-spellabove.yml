@@ -69,9 +69,11 @@ jobs:
           grep -n "NoteBeamFF" comfyatmosphere/src/spelllight.cpp
           grep -n "AddSightHand" comfyatmosphere/src/spelllight.cpp
           grep -n "coreCol" comfyatmosphere/src/spelllight.cpp
-          grep -n "SpellLightNoteModel" comfyatmosphere/src/spellabove.cpp
+          grep -n "SpellLightNoteModel" comfyatmosphere/src/spells.cpp
           grep -n "SpellLightNoteModel" comfyatmosphere/src/spelllight.h
-          grep -n "SpellLightWantsVerts" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightWantsVerts" comfyatmosphere/src/spells.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightFrameBegin" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightGather" comfyatmosphere/src/lampglow.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)

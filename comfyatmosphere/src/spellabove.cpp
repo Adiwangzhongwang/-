@@ -1195,61 +1195,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             return false;
         }
 
-        // Spell lights (spelllight.cpp, 2026-12-30): a glowing point light at the spell's orb (casting hand,
-        // flying missile, channeled beam), in the spell's own colour, at night only. Noted from the draw's
-        // own state: the vertex shader's constants (the model's place) and, for the named skills that read
-        // them, its vertices. Only the named skills lock the client's vertex buffer, and only for their own
-        // draws (a hand's centroid, a beam's two ends).
-        if (g_cfg.spellabove.light)
-        {
-            const unsigned nv = vbVerts ? vbVerts : drawVerts;
-            const void* vdata = nullptr;
-            unsigned vcount = 0, vstride = 0;
-            static unsigned char vbuf[512 * 128];
-            if (!model || SpellLightWantsVerts(ti, nv, drawVerts, model))
-            {
-                if (c.up && c.upVerts && c.upStride >= 12 && c.upStride <= 128)
-                {
-                    const unsigned first = c.upIdx ? c.upMinVertex : 0u;
-                    vdata = static_cast<const unsigned char*>(c.upVerts) + static_cast<size_t>(first) * c.upStride;
-                    vstride = c.upStride;
-                    vcount = drawVerts;
-                }
-                else if (!c.up && g_sh.vb && g_sh.vbStride >= 12 && g_sh.vbStride <= 128)
-                {
-                    IDirect3DVertexBuffer9* vb = g_sh.vb;
-                    D3DVERTEXBUFFER_DESC vd = {};
-                    if (SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) && vd.Size > g_sh.vbOff)
-                    {
-                        const unsigned stride = g_sh.vbStride;
-                        unsigned n = (vd.Size - g_sh.vbOff) / stride;
-                        if (n > 512) n = 512;
-                        void* p = nullptr;
-                        if (SUCCEEDED(vb->lpVtbl->Lock(vb, g_sh.vbOff, n * stride, &p,
-                                                      D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) && p)
-                        {
-                            std::memcpy(vbuf, p, static_cast<size_t>(n) * stride);
-                            vb->lpVtbl->Unlock(vb);
-                            vdata = vbuf;
-                            vstride = stride;
-                            vcount = n;
-                        }
-                    }
-                }
-            }
-            if (model)
-            {
-                if (vs)
-                    ShadowEnsureVSConst(dev);
-                SpellLightNoteModel(ti, nv, drawVerts, geo >= 0 ? SpellGeoDefOf(geo) : -2, g_sh.vsConsts,
-                                    static_cast<unsigned>(kVsConsts * 4), vdata, vcount, vstride);
-            }
-            else
-            {
-                SpellLightNoteParticle(ti, vdata, vcount, vstride, g_sh.world);
-            }
-        }
-
         // One line the first time each spell model is kept, for tuning the tables and the match.
         if (geo >= 0 && geo < 1024 && !g_geoKeptLogged[geo])
         {

@@ -35,7 +35,11 @@
 #include <d3d9.h>
 
 #include "common.h"
+#include "config.h"
 #include "spells.h"
+#include "spelllight.h"
+#include "spelltex.h"
+#include "spellgeo.h"
 
 #include <cstdio>
 #include <cstring>
@@ -306,6 +310,162 @@ namespace
         default:                  return 0;
         }
     }
+
+    // --- spell lights (spelllight.cpp, 2026-12-30) ------------------------------------------------------
+    // A held additive draw is noted while it is still the device's own state: its first texture names the
+    // spell (spelltex.cpp), the vertex shader's constants place a model (or its vertices a particle's
+    // centroid), and the named skills (Shadow Bolt's hand and bolt, Drain Life's beam) read its vertices.
+    // Only the named skills lock the client's vertex buffer, and only for their own draws.
+    UINT VertsForPrims(D3DPRIMITIVETYPE prim, UINT pc)
+    {
+        switch (prim)
+        {
+        case D3DPT_POINTLIST:     return pc;
+        case D3DPT_LINELIST:      return pc * 2;
+        case D3DPT_LINESTRIP:     return pc + 1;
+        case D3DPT_TRIANGLELIST:  return pc * 3;
+        case D3DPT_TRIANGLESTRIP:
+        case D3DPT_TRIANGLEFAN:   return pc + 2;
+        default:                  return 0;
+        }
+    }
+
+    // The spell model's geometry fingerprint (spellgeo.cpp), from its vertex buffer's first 12 bytes a
+    // vertex, as spellabove.cpp's GeoOfVB does. Cached per buffer: the same buffer is hashed once.
+    int GeoOfSpellVB(IDirect3DVertexBuffer9* vb, unsigned verts, unsigned stride)
+    {
+        if (!vb || !verts || stride < 12)
+            return -1;
+        struct Entry { const void* vb; unsigned verts; int geo; };
+        static Entry cache[64] = {};
+        static int nCache = 0;
+        for (int i = 0; i < nCache; ++i)
+            if (cache[i].vb == vb && cache[i].verts == verts)
+                return cache[i].geo;
+        void* p = nullptr;
+        if (FAILED(vb->lpVtbl->Lock(vb, 0, 0, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
+            return -1;
+        unsigned long long h = 0xcbf29ce484222325ULL;
+        const unsigned char* b = static_cast<const unsigned char*>(p);
+        for (unsigned i = 0; i < verts; ++i)
+        {
+            const unsigned char* q = b + static_cast<size_t>(i) * stride;
+            for (int k = 0; k < 12; ++k)
+            {
+                h ^= q[k];
+                h *= 0x100000001b3ULL;
+            }
+        }
+        vb->lpVtbl->Unlock(vb);
+        const int geo = SpellGeoFind(h, verts);
+        if (nCache >= 64)
+            nCache = 0;
+        cache[nCache++] = { vb, verts, geo };
+        return geo;
+    }
+
+    // Copies up to 512 vertices of a vertex buffer (from the stream's offset) into buf.
+    unsigned ReadSpellVB(IDirect3DVertexBuffer9* vb, const D3DVERTEXBUFFER_DESC& vd, UINT off, UINT stride,
+                         unsigned char* buf)
+    {
+        if (!vb || !stride || stride < 12 || stride > 128 || vd.Size <= off)
+            return 0;
+        unsigned n = (vd.Size - off) / stride;
+        if (n > 512)
+            n = 512;
+        void* p = nullptr;
+        if (FAILED(vb->lpVtbl->Lock(vb, off, n * stride, &p, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
+            return 0;
+        std::memcpy(buf, p, static_cast<size_t>(n) * stride);
+        vb->lpVtbl->Unlock(vb);
+        return n;
+    }
+
+    void NoteSpellLight(IDirect3DDevice9* dev, UINT drawVerts, const void* upVerts, UINT upStride, UINT upFirst)
+    {
+        if (!g_cfg.master || !g_cfg.spellabove.light || !drawVerts)
+            return;
+        auto* d = dev->lpVtbl;
+        IDirect3DBaseTexture9* tex = nullptr;
+        if (FAILED(d->GetTexture(dev, 0, &tex)) || !tex)
+            return;
+        const int ti = SpellTexIndex(tex);
+        tex->lpVtbl->Release(tex);
+        if (ti < 0)
+            return;
+        IDirect3DVertexShader9* vs = nullptr;
+        d->GetVertexShader(dev, &vs);
+        IDirect3DPixelShader9* ps = nullptr;
+        d->GetPixelShader(dev, &ps);
+        const bool model = vs != nullptr || ps != nullptr;
+        if (ps) ps->lpVtbl->Release(ps);
+        if (vs) vs->lpVtbl->Release(vs);
+
+        IDirect3DVertexBuffer9* vb = nullptr;
+        UINT vbOff = 0, vbStride = 0;
+        if (!upVerts)
+            d->GetStreamSource(dev, 0, &vb, &vbOff, &vbStride);
+        D3DVERTEXBUFFER_DESC vd = {};
+        const unsigned vbVerts = vb && vbStride && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) ? vd.Size / vbStride : 0;
+        static unsigned char vbuf[512 * 128];
+
+        if (model)
+        {
+            float vsConsts[34 * 4] = {};
+            if (vs)
+                d->GetVertexShaderConstantF(dev, 0, vsConsts, 34);
+            const int geo = vb ? GeoOfSpellVB(vb, vbVerts, vbStride) : -1;
+            const unsigned nv = vbVerts ? vbVerts : drawVerts;
+            const void* vdata = nullptr;
+            unsigned vcount = 0, vstride = 0;
+            if (SpellLightWantsVerts(ti, nv, drawVerts, true))
+            {
+                if (upVerts && upStride >= 12 && upStride <= 128)
+                {
+                    vdata = static_cast<const unsigned char*>(upVerts) + static_cast<size_t>(upFirst) * upStride;
+                    vstride = upStride;
+                    vcount = drawVerts;
+                }
+                else if (vb)
+                {
+                    const unsigned n = ReadSpellVB(vb, vd, vbOff, vbStride, vbuf);
+                    if (n)
+                    {
+                        vdata = vbuf;
+                        vstride = vbStride;
+                        vcount = n;
+                    }
+                }
+            }
+            SpellLightNoteModel(ti, nv, drawVerts, geo >= 0 ? SpellGeoDefOf(geo) : -2, vsConsts, 34u * 4u, vdata,
+                                vcount, vstride);
+        }
+        else
+        {
+            D3DMATRIX world = {};
+            d->GetTransform(dev, D3DTS_WORLD, &world);
+            const void* vdata = nullptr;
+            unsigned vcount = 0, vstride = 0;
+            if (upVerts && upStride >= 12 && upStride <= 128)
+            {
+                vdata = static_cast<const unsigned char*>(upVerts) + static_cast<size_t>(upFirst) * upStride;
+                vstride = upStride;
+                vcount = drawVerts;
+            }
+            else if (vb)
+            {
+                const unsigned n = ReadSpellVB(vb, vd, vbOff, vbStride, vbuf);
+                if (n)
+                {
+                    vdata = vbuf;
+                    vstride = vbStride;
+                    vcount = n;
+                }
+            }
+            SpellLightNoteParticle(ti, vdata, vcount, vstride, world);
+        }
+        if (vb) vb->lpVtbl->Release(vb);
+    }
 }
 
 void SpellsAttach(const SpellCalls& calls)
@@ -332,6 +492,7 @@ bool SpellsHoldDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT sv, UINT 
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kDraw; h.prim = prim; h.sv = sv; h.pc = pc;
+    NoteSpellLight(dev, VertsForPrims(prim, pc), nullptr, 0, 0);
     return Keep(std::move(h), t0);
 }
 
@@ -342,6 +503,7 @@ bool SpellsHoldIdx(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, INT bvi, UINT m
     if (!Begin(dev, h))
         return Refuse(h);
     h.kind = kIdx; h.prim = prim; h.bvi = bvi; h.mvi = mvi; h.nv = nv; h.si = si; h.pc = pc;
+    NoteSpellLight(dev, nv, nullptr, 0, 0);
     return Keep(std::move(h), t0);
 }
 
@@ -355,6 +517,7 @@ bool SpellsHoldUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT pc, UINT nv
         return Refuse(h);
     h.kind = kUP; h.prim = prim; h.pc = pc; h.stride = stride;
     h.verts.assign(static_cast<const BYTE*>(data), static_cast<const BYTE*>(data) + static_cast<size_t>(nv) * stride);
+    NoteSpellLight(dev, nv, data, stride, 0);
     return Keep(std::move(h), t0);
 }
 
@@ -373,6 +536,7 @@ bool SpellsHoldIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT mvi, UIN
                    static_cast<const BYTE*>(data) + static_cast<size_t>(mvi + nv) * stride);
     const size_t isz = static_cast<size_t>(ni) * (fmt == D3DFMT_INDEX32 ? 4 : 2);
     h.idx.assign(static_cast<const BYTE*>(idx), static_cast<const BYTE*>(idx) + isz);
+    NoteSpellLight(dev, nv, data, stride, mvi);
     return Keep(std::move(h), t0);
 }
 

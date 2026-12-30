@@ -1,4 +1,4 @@
-// spelllight: a glowing point light at a spell's orb (captured by spellabove.cpp, drawn by lampglow.cpp).
+// spelllight: a glowing point light at a spell's orb (captured by spells.cpp, drawn by lampglow.cpp).
 //
 // A missile spell's orb is the glowing mesh of its spell model: for Wrath (Druid, spell 517) the precast
 // hand model spells\wrath_precast_hand.m2 while casting and spells\wrath_missile.m2 in flight, both drawing
