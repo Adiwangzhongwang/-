@@ -3497,12 +3497,23 @@ local function MinimapButtonBuild()
 	MinimapButtonPlace();
 end
 
--- 技能光照 (spelllight v8): tell comfyatmos.dll which spell the local player is casting or channeling, through
+-- 技能光照 (spelllight v9): tell comfyatmos.dll which spell the local player is casting or channeling, through
 -- the CVar comfyCast. The DLL logs each change ("--- player cast: <name> ---") and uses the name to tell apart
 -- spells that share one hand texture (fire hand: Fireball / Pyroblast / Soul Fire; shockwave10: Shadow Bolt /
 -- Frostbolt) and the SoulBeam beam (Drain Life / Drain Soul). SPELLCAST_START: arg1 = spell name;
--- SPELLCAST_CHANNEL_START: arg2 = spell name (Interface\FrameXML\CastingBarFrame.lua).
+-- SPELLCAST_CHANNEL_START: arg2 = spell name (Interface\FrameXML\CastingBarFrame.lua). v9: a channel keeps
+-- its name through a SPELLCAST_STOP and is only cleared by SPELLCAST_CHANNEL_STOP / the other stop events.
 local castFrame = CreateFrame("Frame");
+local castChanneling = false;
+local function CastNameFromArgs(a, b)
+	if type(a) == "string" and a ~= "" then
+		return a;
+	end
+	if type(b) == "string" then
+		return b;
+	end
+	return "";
+end
 castFrame:RegisterEvent("SPELLCAST_START");
 castFrame:RegisterEvent("SPELLCAST_STOP");
 castFrame:RegisterEvent("SPELLCAST_FAILED");
@@ -3514,10 +3525,20 @@ castFrame:SetScript("OnEvent", function()
 		return;
 	end
 	if event == "SPELLCAST_START" then
-		SetCVar("comfyCast", arg1 or "");
+		castChanneling = false;
+		SetCVar("comfyCast", CastNameFromArgs(arg1, arg2));
 	elseif event == "SPELLCAST_CHANNEL_START" then
-		SetCVar("comfyCast", arg2 or "");
+		castChanneling = true;
+		SetCVar("comfyCast", CastNameFromArgs(arg2, arg1));
+	elseif event == "SPELLCAST_STOP" then
+		if not castChanneling then
+			SetCVar("comfyCast", "");
+		end
+	elseif event == "SPELLCAST_CHANNEL_STOP" then
+		castChanneling = false;
+		SetCVar("comfyCast", "");
 	else
+		castChanneling = false;
 		SetCVar("comfyCast", "");
 	end
 end);
