@@ -649,24 +649,28 @@ namespace
         return -1;
     }
 
-    // The texture's own bright-texel hue (spelltex.cpp col), pulled toward warm gold when the texture is
-    // near white so the light still reads as a colour.
-    void TexHue(int ti, float out[3])
+    // The texture's own bright-texel hue (spelltex.cpp col). False for a near-white texture (no hue of its
+    // own): such a draw gets NO light. Until v3 a near-white texture was pulled toward warm gold, which made
+    // every unnamed spell (all the Warlock skills outside the named table, the owner's "所有技能的光都是淡黄色")
+    // glow pale yellow; a colourless light is worse than none until the skill is in the named table.
+    bool TexHue(int ti, float out[3])
     {
         for (int j = 0; j < 3; ++j)
             out[j] = kSchools[kHoly].colour[j];
         if (ti < 0)
-            return;
+            return false;
         float c[3];
         SpellTexColour(ti, c);
         const float mx = (std::max)(c[0], (std::max)(c[1], c[2]));
         const float mn = (std::min)(c[0], (std::min)(c[1], c[2]));
         if (!(mx > 0.05f))
-            return;
+            return false;
         const float sat = (mx - mn) / mx;
-        const float t = sat < 0.35f ? (0.35f - sat) / 0.35f : 0.0f;
+        if (sat < 0.25f)
+            return false;
         for (int j = 0; j < 3; ++j)
-            out[j] = (c[j] / mx) * (1.0f - t) + kSchools[kHoly].colour[j] * t;
+            out[j] = c[j] / mx;
+        return true;
     }
 
     // A draw seen this frame, before the camera is known: a model's clip-space origin (b * c2..c5), or a
@@ -767,7 +771,10 @@ namespace
             else if (d.up && d.verts && d.count && d.stride >= 12)
                 verts = d.count;
         }
-        if (!SigFirst(SigKey(3 + kind, ti, verts, d.drawVerts)))
+        // A vertex-shader draw is keyed by its vertex counts (the school table matches on them); a
+        // fixed-function draw only by its texture (its particle counts vary every frame: the first log's
+        // glowball alone gave 32 lines).
+        if (!SigFirst(kind == 0 ? SigKey(3, ti, verts, d.drawVerts) : SigKey(3 + kind, ti, 0, 0)))
             return;
         Log("spelllight: probe: tex %s (%d), %u verts (draw %u, count %u, first %u, stride %u), %s, %s",
             ti >= 0 ? SpellTexName(ti) : "?", ti, verts, d.drawVerts, d.count, d.first, d.stride,
@@ -1047,7 +1054,13 @@ namespace
             }
             else
             {
-                TexHue(ti, col);
+                if (!TexHue(ti, col))
+                {
+                    if (g_cfg.spellabove.log && SigFirst(SigKey(12, ti, verts, d.drawVerts)))
+                        Log("spelllight: no light: near-white tex %s (%d), verts %u (draw %u), geo %d", SpellTexName(ti),
+                            ti, verts, d.drawVerts, geo);
+                    return;
+                }
                 src = "geo-hue";
             }
         }
@@ -1071,7 +1084,13 @@ namespace
             }
             else if (tm.school == -2)
             {
-                TexHue(ti, col);
+                if (!TexHue(ti, col))
+                {
+                    if (g_cfg.spellabove.log && SigFirst(SigKey(12, ti, verts, d.drawVerts)))
+                        Log("spelllight: no light: near-white tex %s (%d), verts %u (draw %u)", SpellTexName(ti), ti,
+                            verts, d.drawVerts);
+                    return;
+                }
                 src = "hue";
             }
             else
@@ -1320,6 +1339,7 @@ namespace
             signed char outSchool = static_cast<signed char>(school);
             bool tinted = false;
             bool core = false;
+            bool lit = true;
             // A named skill's casting hand (Shadow Bolt: fire1a2) takes the skill's palette colour and core.
             const SkillMatch sk = SkillOfParticle(ti);
             if (sk.skill != kSkillNone)
@@ -1366,7 +1386,8 @@ namespace
                 }
                 else
                 {
-                    TexHue(ti, col);
+                    if (!TexHue(ti, col))
+                        lit = false;
                     outSchool = -1;
                 }
             }
@@ -1375,7 +1396,8 @@ namespace
                 Log("spelllight: draw skill-particle: tex %s (%d), verts %u, school shadow%s", SpellTexName(ti), ti,
                     count, sk.skill == kSkillShadowBolt ? " [Shadow Bolt]" : "");
             }
-            AddSight(outSchool, col, coreCol, false, core, 1.0f, false, true, pv[0], pv[1], pv[2], 0.0f);
+            if (lit)
+                AddSight(outSchool, col, coreCol, false, core, 1.0f, false, true, pv[0], pv[1], pv[2], 0.0f);
         }
         if (locked)
             d.vb->lpVtbl->Unlock(d.vb);
@@ -1384,7 +1406,9 @@ namespace
 
 void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
 {
-    if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light || !dev || !d.tex)
+    // Only the 技能光照 checkbox (and the master switch) decides: the lights must keep working with
+    // [night] keepSpells at 0 (spellabove.enabled false), which is a separate feature.
+    if (!g_cfg.master || !g_cfg.spellabove.light || !dev || !d.tex)
         return;
     // v20: no LockRect on the spell light's path. A texture the cache does not know yet is copied on the
     // GPU (UpdateTexture into system memory) and hashed a couple of frames later; until then it gives no
@@ -1424,7 +1448,7 @@ void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
     {
         if (ti >= 0)
         {
-            if (g_cfg.spellabove.log && SigFirst(SigKey(7, ti, d.drawVerts, d.count)))
+            if (g_cfg.spellabove.log && SigFirst(SigKey(7, ti, IsDrainBeamTex(ti) ? d.drawVerts : 0, 0)))
                 Log("spelllight: ff draw not lit: tex %s (%d), %u verts", SpellTexName(ti), ti, d.drawVerts);
             return;
         }
@@ -1445,7 +1469,9 @@ void SpellLightFrameBegin()
 int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRIX& invCamVP, const D3DMATRIX& invView)
 {
     const SpellAboveSettings& s = g_cfg.spellabove;
-    const bool on = g_cfg.master && s.enabled && s.light;
+    // Independent of s.enabled ([night] keepSpells): the owner's WTF had keepSpells 0 and the lights
+    // went out completely, the 技能光照 checkbox had no effect any more.
+    const bool on = g_cfg.master && s.light;
     // Resolve this frame's sightings to absolute world positions, whatever the camera did.
     float resolved[kSightMax][3], resolvedCol[kSightMax][3], resolvedCore[kSightMax][3];
     float resolvedGain[kSightMax];

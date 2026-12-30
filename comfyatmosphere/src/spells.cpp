@@ -317,10 +317,11 @@ namespace
 
     // A spell orb's light (spelllight.cpp): a held additive draw whose first texture is a spell's gives its
     // orb's place (a model's first bone, or a fixed-function particle draw's centroid). One texture lookup
-    // per held draw, and nothing at all while the spell lights are off.
+    // per held draw, and nothing at all while the spell lights are off. NOT gated on [night] keepSpells
+    // (spellabove.enabled): the owner's WTF had keepSpells 0, which silently killed the lights (2026-12-30).
     void NoteLight(IDirect3DDevice9* dev, const Held& h, unsigned drawVerts)
     {
-        if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light)
+        if (!g_cfg.master || !g_cfg.spellabove.light)
             return;
         IDirect3DBaseTexture9* tex = nullptr;
         if (FAILED(dev->lpVtbl->GetTexture(dev, 0, &tex)) || !tex)
