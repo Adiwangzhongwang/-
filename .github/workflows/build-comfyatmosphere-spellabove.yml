@@ -46,6 +46,10 @@ jobs:
           grep -n "SpellsHoldDraw" comfyatmosphere/src/comfyatmos.cpp
           grep -n "SpellsFlush" comfyatmosphere/src/comfyatmos.cpp
           grep -n "VolumeDrawShade" comfyatmosphere/src/volume.cpp
+          test -f comfyatmosphere/src/spelllight.cpp
+          grep -n "SkillOfModel" comfyatmosphere/src/spelllight.cpp
+          grep -n "NoteModelBeam" comfyatmosphere/src/spelllight.cpp
+          grep -n "NoteBeamFF" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)

@@ -25,13 +25,19 @@
 // The lights are a night effect: their strength and reach follow NightWeight (0 by day, 1 at night, eased
 // over [night] fade hours). One dial, [spellabove] lightStrength (0..100, the addon's "技能光照强度"),
 // scales the glow in the air and the light on surfaces together; [spellabove] light is the checkbox.
+//
+// Named skills (2026-12-30, 技能 3D 光照): a small table gives a skill its own palette colour (主色 + a
+// tighter 核心高光 light at the same spot) and, for channeled beams (Drain Life), lights sampled along the
+// beam instead of one orb at its model's origin. The beam's ends come from the draw's own vertices: a
+// stretched spell model (bone 0, c31..c33, then c2..c5) or a fixed-function ribbon (view-space vertices).
+// Every other spell keeps its school colour and its single orb light, exactly as before.
 #pragma once
 
 #include <d3d9.h>
 
 #include "lamps.h"
 
-constexpr int kSpellLightMax = 8;   // the most spell lights in one frame
+constexpr int kSpellLightMax = 12;  // the most spell lights in one frame (a beam takes up to 5 of them)
 
 void SpellLightFrameBegin();        // at Present: the next frame's sightings start empty
 // A held additive world draw (spells.cpp), noted while the client's state is still the draw's: the draw's
