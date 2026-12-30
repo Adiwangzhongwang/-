@@ -52,6 +52,26 @@
 // The colours are the table the owner approved (hex, main glow / core highlight); the hand particles'
 // textures are dark, so the colour comes from the table, never from the texture.
 //
+// v9 (2026-12-31): fixes from the v8 test, and every rule of the 15 spells checked:
+//   - geometry matching never hit in the v8 test ("vb 8501 geo hits 0"): spellabove.cpp's GeoOfVB locked
+//     the whole buffer with D3DLOCK_NOSYSLOCK and the lock failed on every model. v9 locks the exact
+//     range with plain D3DLOCK_READONLY (lamps.cpp's working call), so the model rules (all 15 spells'
+//     hands and missiles, Death Coil's missile, Drain Life's model) hit again, and the draw log carries
+//     the vertex-buffer hash (vbh=) and the 30 s line the lock failures.
+//   - v8's ribbonne1 rule (Drain Life beam) matched the EarthElementalTotem's ribbonne1 ribbon: 8 green
+//     lights at the camera, a full-screen green flash when a totem was placed. Removed; the totem's
+//     green_glow2 / green_glow3 are kept out of Wrath's rules by their 116-vertex buffer count.
+//   - the shared-effect rules now require the cast they belong to (kCastFire: Fireball / Pyroblast /
+//     Soul Fire; kCastShadow: Shadow Bolt / Frostbolt; kCastDrain: Drain Life / Drain Soul; kCastArcane:
+//     Arcane Missiles; kCastFrost: Frostbolt) instead of falling back to Shadow Bolt / Drain Life, so a
+//     Frostbolt's Shockwave10 hand layer no longer flashed Shadow Bolt's purple and a Drain Soul channel
+//     is no longer Drain Life's green. The cast name is remembered for 2.5 s after the client clears it
+//     (release swirls, flying missiles, channel events) and the addon keeps it through a channel.
+//   - texture + vertex-buffer-count fallbacks for every hand and missile whose model file may differ
+//     from the geometry table (fire 43/51/27, frostbolt 187 and ice hand 16, arcane 8/16 and 27/54/81/
+//     108, wrath 116, lightning 116/108/20); the fire hand textures and the beam rules only fire while
+//     their spell is cast and beams must start near the player (kNearBeam).
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -139,8 +159,13 @@ namespace
     constexpr unsigned kCastFire     = 32;   // fire hand: the casting spell picks Fireball / Pyroblast / Soul Fire
     constexpr unsigned kCastShadow   = 64;   // shockwave10 hand: the casting spell picks Shadow Bolt / Frostbolt
     constexpr unsigned kCastDrain    = 128;  // SoulBeam: the channeled spell picks Drain Life / Drain Soul
+    constexpr unsigned kCastArcane   = 256;  // v9: only while Arcane Missiles is channeled
+    constexpr unsigned kCastFrost    = 512;  // v9: only while / just after Frostbolt
+    constexpr unsigned kFixed        = 1024; // v9: fixed-function draws only (no vertex buffer): the 0-vertex shadow hand
+    constexpr unsigned kNearBeam     = 2048; // v9: a beam must have a vertex within kBeamNearRadius yards of the player
     constexpr float    kHandRadius   = 3.0f;
     constexpr float    kTightRadius  = 2.0f;
+    constexpr float    kBeamNearRadius = 8.0f;
 
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
     // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
@@ -160,12 +185,13 @@ namespace
         unsigned     flags;
         int          geoIdx = -2;   // resolved from the tables on first use: -2 unset, -1 absent
         int          texIdx = -2;
+        unsigned     vbv2 = 0, vbv3 = 0, vbv4 = 0;   // v9: more accepted vertex-buffer counts
     };
     Rule kRules[] = {
         // --- 1 Fireball ---
-        // Fire_Precast_Hand.m2 and Fire_Cast_Hand.m2 have no mesh (0 vertices): only particle emitters, drawn
-        // as additive pieces with these textures. They are shared with other fire effects, so only within
-        // kTightRadius yards of the player; kCastFire gives the light the colour of the fire spell being cast.
+        // Fire_Precast_Hand.m2 / Fire_Cast_Hand.m2 have no mesh: only emitters with these textures. Other
+        // effects share them (fire totems, flares), so only within kTightRadius yards AND only while a fire
+        // spell is being cast (v9: v8 matched a flare 1.5 yd away at any time).
         { kFireball, kHand, nullptr, "flamelicksmall", 0ULL, 0, 0, 0, kHandTight | kCastFire },
         { kFireball, kHand, nullptr, "genericglow2b", 0ULL, 0, 0, 0, kHandTight | kCastFire },
         { kFireball, kHand, nullptr, "flare", 0ULL, 0, 0, 0, kHandTight | kCastFire },
@@ -173,13 +199,19 @@ namespace
         { kFireball, kHand, nullptr, "shockwavewater1", 0ULL, 0, 0, 0, kHandTight | kCastFire },
         { kFireball, kHand, nullptr, "yellow_glow", 0ULL, 0, 0, 0, kHandTight | kCastFire },
         { kFireball, kHand, nullptr, "yellow_glow3", 0ULL, 0, 0, 0, kHandTight | kCastFire },
-        { kFireball, kMissile, "fireball_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        { kFireball, kMissile, "fireball_missile_high.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        { kFireball, kMissile, "firebolt_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // Missiles by model geometry (spellgeo.cpp); kCastFire gives the fire spell's own colour.
+        { kFireball, kMissile, "fireball_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore | kCastFire },
+        { kFireball, kMissile, "fireball_missile_high.m2", nullptr, 0ULL, 0, 0, 0, kCore | kCastFire },
+        { kFireball, kMissile, "firebolt_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore | kCastFire },
+        // v9 fallback when the client's file is not the geometry table's: the fire missile mesh draws
+        // (vertex buffers of 43 = patch-P, 51 = model.MPQ, 27 = firebolt) with their own textures.
+        { kFireball, kMissile, nullptr, "ribbonne1_red2", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51 },
+        { kFireball, kMissile, nullptr, "moltenrock", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
+        { kFireball, kMissile, nullptr, "red_glow3", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
+        { kFireball, kMissile, nullptr, "clouds8x8", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
+        { kFireball, kMissile, nullptr, "lavalump2", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51, 27 },
+        { kFireball, kMissile, nullptr, "lensflare1", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51 },
         // --- 2 Frostbolt ---
-        // SpellVisual 13: the precast and cast hand model Spells\Ice_Precast_Low_Hand.m2 (16 vertices; the
-        // client's cast hand is ice_cast_low_hand.m2 in the table), the flying bolt frostbolt.m2 and the
-        // ice_missile_* models.
         { kFrostbolt, kHand, "ice_precast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kFrostbolt, kHand, "ice_cast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kFrostbolt, kMissile, "frostbolt.m2", nullptr, 0ULL, 0, 0, 0, kCore },
@@ -187,11 +219,15 @@ namespace
         { kFrostbolt, kMissile, "ice_missile_med.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         { kFrostbolt, kMissile, "ice_missile_high.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         { kFrostbolt, kMissile, "ice_missile_uber.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // v9 fallback: frostbolt.m2's mesh draw (187-vertex buffer, blue_glow2) and the 16-vertex ice hand
+        // model's blue_glow2 layer at the hand while Frostbolt is cast.
+        { kFrostbolt, kMissile, nullptr, "blue_glow2", 0ULL, 0, 0, 187, kCore },
+        { kFrostbolt, kHand, nullptr, "blue_glow2", 0ULL, 0, 0, 16, kNearPlayer | kCastFrost },
         // --- 3 Pyroblast ---
         { kPyroblast, kMissile, "pyroblast_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // v9 fallback: pyroblast_missile.m2's mesh (43/51-vertex buffer, shockwave4white).
+        { kPyroblast, kMissile, nullptr, "shockwave4white", 0ULL, 0, 0, 43, kCore | kCastFire, -2, -2, 51 },
         // --- 4 Arcane Missiles ---
-        // SpellVisual 262 kit 729: Spells\Magic_PreCast_Hand.m2 (8 vertices) and the magic_cast_hand.m2
-        // table entry; the missiles are arcane_missile.m2 and its four ranks.
         { kArcaneMissiles, kHand, "magic_precast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kArcaneMissiles, kHand, "magic_cast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kArcaneMissiles, kMissile, "arcane_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
@@ -199,59 +235,60 @@ namespace
         { kArcaneMissiles, kMissile, "arcane_missile_lvl2.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         { kArcaneMissiles, kMissile, "arcane_missile_lvl3.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         { kArcaneMissiles, kMissile, "arcane_missile_lvl4.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        // --- 6 Shadow Bolt (v2..v7, unchanged) ---
-        // Other clients: the precast hand particles (dark texture fire1a2).
-        { kShadowBolt, kHand, nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
-        // This client: the bolt's trail and the release swirl are purple_glow2 ribbons; the bolt itself is
-        // a 48-vertex model with a 32x32 texture outside the table (fingerprint 0xFB45..., 16 vertices drawn).
-        // Near the player they are the hand, away the bolt; the bolt's own draws (kCore) fix its place.
-        // (The 98-vertex skull model drawn with skull / purple_glow / blue_glow2 / runefrost is NOT Shadow
-        // Bolt: v4 matched it and lit a purple orb over a Feared target's head. It is Fear's skull.)
-        { kShadowBolt, kHand, nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
+        // v9 fallback: the arcane hand models (8 / 16-vertex buffers, cyan_glow3) at the hand, and the
+        // arcane missile mesh (27/54/81/108-vertex buffers, ribbonblur1bea_purple), only while the channel
+        // runs (kCastArcane: Enchant / Disenchant use cyan_glow3 on 8-vertex hands too).
+        { kArcaneMissiles, kHand, nullptr, "cyan_glow3", 0ULL, 0, 0, 8, kNearPlayer | kCastArcane, -2, -2, 16 },
+        { kArcaneMissiles, kMissile, nullptr, "ribbonblur1bea_purple", 0ULL, 0, 0, 27, kCore | kCastArcane, -2, -2, 54, 81, 108 },
+        // --- 6 Shadow Bolt (v2..v7; v9: stricter flags) ---
+        { kShadowBolt, kHand, nullptr, "fire1a2", 0ULL, 0, 0, 0, kNearPlayer },
+        { kShadowBolt, kHand, nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer | kFixed },
         { kShadowBolt, kHand, nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
-        // This client's casting hand (v6): Shadow_Precast_Low_Hand.m2's additive Shockwave10.blp layer, 4- and
-        // 8-vertex fixed-function pieces at the hand. kCastShadow gives it to Frostbolt while a Frostbolt is
-        // cast (Ice_Precast_Low_Hand.m2 lists Shockwave10.blp too).
-        { kShadowBolt, kHand, nullptr, "shockwave10", 0ULL, 4, 8, 0, kNearPlayer | kCastShadow },
-        // --- 8 Soul Fire ---
-        // Its hand is the fire hand above (kCastFire picks Soul Fire while it is cast); its missile shares the
-        // fire missile models (lit in Fireball's colour, nearly the same orange-red).
+        // v9: the 0-vertex Shadow_Precast_Low_Hand particles (fixed-function Shockwave10). Ice_Precast_Low_Hand
+        // lists Shockwave10 too, so only while a Shadow Bolt / Frostbolt is cast and never a vertex-buffer draw.
+        { kShadowBolt, kHand, nullptr, "shockwave10", 0ULL, 4, 8, 0, kNearPlayer | kCastShadow | kFixed },
+        // --- 8 Soul Fire --- (fire hand and fire missiles above; kCastFire picks Soul Fire)
         // --- 10 Death Coil ---
-        // v1..v7 knew deathcoil_missile.m2 as Shadow Bolt's bolt on other clients; here it is Death Coil's
-        // own missile (both spells are #8A3CFF / #D6BCFF).
         { kDeathCoil, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         // --- 14 Wrath ---
         { kWrath, kHand, "wrath_precast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kWrath, kMissile, "wrath_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // v9 fallback: wrath_precast_hand / wrath_missile are 116-vertex buffers. The 267-vertex
+        // EarthElementalTotem also draws green_glow2 / green_glow3 / ribbonne1: the 116 filter keeps it out
+        // (v8's ribbonne1 rule lit the whole screen green when a totem was placed).
+        { kWrath, kHand, nullptr, "green_glow2", 0ULL, 0, 0, 116, kNearPlayer },
+        { kWrath, kHand, nullptr, "lightningball_green", 0ULL, 0, 0, 116, kNearPlayer },
+        { kWrath, kHand, nullptr, "lightning_green", 0ULL, 0, 0, 116, kNearPlayer },
+        { kWrath, kMissile, nullptr, "green_glow3", 0ULL, 0, 0, 116, kCore },
+        { kWrath, kMissile, nullptr, "lightning_green", 0ULL, 0, 0, 116, kCore },
         // --- 17 Lightning Bolt (and Chain Lightning's hand, the same blue) ---
         { kLightningBolt, kHand, "lightning_precast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kLightningBolt, kHand, "lightning_cast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
         { kLightningBolt, kMissile, "lightningbolt_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
         { kLightningBolt, kMissile, "lightningboltivus_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        // --- 23 Drain Life (v2..v7, unchanged; SoulBeam is shared with Drain Soul) ---
-        // Other clients: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
+        // v9 fallback: the lightning hand (108 patch-P / 116 model.MPQ / 20 cast-hand buffers) at the hand,
+        // and the 116-vertex lightning missile away from the player.
+        { kLightningBolt, kHand, nullptr, "zap1b", 0ULL, 0, 0, 116, kNearPlayer, -2, -2, 108, 20 },
+        { kLightningBolt, kHand, nullptr, "lightningball", 0ULL, 0, 0, 116, kNearPlayer, -2, -2, 108, 20 },
+        { kLightningBolt, kMissile, nullptr, "zap1b", 0ULL, 0, 0, 116, kCore },
+        { kLightningBolt, kMissile, nullptr, "lightningball", 0ULL, 0, 0, 116, kCore },
+        { kLightningBolt, kMissile, nullptr, "zap1", 0ULL, 0, 0, 116, kCore },
+        // --- 23 Drain Life (v2..v7; v9: ribbonne1 removed, kCastDrain strict) ---
         { kDrainLife, kBeam, "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
-        { kDrainLife, kBeam, nullptr, "ribbonne1", 0ULL, 0, 0, 0, 0 },
-        // This client: a fixed-function ribbon (2 vertices a step, 6..26 vertices, drawn in view space) with a
-        // 256x64 texture outside the table (fingerprint 0x3AEF... = Textures\SpellChainEffects\SoulBeam.blp),
-        // and a 128x128 glow (fingerprint 0x20EE...) at its ends. kCastDrain gives SoulBeam to Drain Soul while
-        // that spell is channeled.
-        { kDrainLife, kBeam, nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, kCastDrain },
-        { kDrainLife, kBeam, nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, 0 },
+        // v9: ribbonne1 (a generic green ribbon the EarthElementalTotem draws too) is gone: v8 matched a
+        // totem's ribbonne1 as a Drain Life beam and put 8 green lights at the camera (full-screen flash).
+        // This client's Drain Life is the SoulBeam fingerprint below.
+        { kDrainLife, kBeam, nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, kCastDrain | kNearBeam },
+        { kDrainLife, kBeam, nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, kCastDrain },
         // --- 24 Drain Mana ---
-        // SpellChainEffects textures: ManaBeam.blp (0xBE10...) and DrainManaLightning.blp (0x42AB...).
-        { kDrainMana, kBeam, nullptr, nullptr, 0xBE10870E871F2BDAULL, 0, 0, 0, 0 },
-        { kDrainMana, kBeam, nullptr, nullptr, 0x42ABCEA981196C8AULL, 0, 0, 0, 0 },
-        // --- 25 Drain Soul ---
-        // Its beam is SoulBeam.blp too (the rule above, kCastDrain).
+        { kDrainMana, kBeam, nullptr, nullptr, 0xBE10870E871F2BDAULL, 0, 0, 0, kNearBeam },
+        { kDrainMana, kBeam, nullptr, nullptr, 0x42ABCEA981196C8AULL, 0, 0, 0, kNearBeam },
+        // --- 25 Drain Soul --- (SoulBeam + glow above; kCastDrain picks Drain Soul)
         // --- 26 Health Funnel ---
-        // SpellChainEffects\Beam_Red.blp (0x954C...).
-        { kHealthFunnel, kBeam, nullptr, nullptr, 0x954C8916D8292F1DULL, 0, 0, 0, 0 },
+        { kHealthFunnel, kBeam, nullptr, nullptr, 0x954C8916D8292F1DULL, 0, 0, 0, kNearBeam },
         // --- 27 Mind Flay ---
-        // SpellChainEffects\Beam_Purple.blp (0xA3F1...).
-        { kMindFlay, kBeam, nullptr, nullptr, 0xA3F1F6A076FED61AULL, 0, 0, 0, 0 },
+        { kMindFlay, kBeam, nullptr, nullptr, 0xA3F1F6A076FED61AULL, 0, 0, 0, kNearBeam },
         // --- 18 Chain Lightning ---
-        // SpellChainEffects\Lightning.blp (0xD14F...) and ShockLightning.blp (0x7F55...).
         { kChainLightning, kBeam, nullptr, nullptr, 0xD14FB60F5706BDD8ULL, 0, 0, 0, 0 },
         { kChainLightning, kBeam, nullptr, nullptr, 0x7F559266ACC4FE94ULL, 0, 0, 0, 0 },
     };
@@ -299,6 +336,15 @@ namespace
             g_geoVerts.push_back(SpellGeoVerts(i));
         std::sort(g_geoVerts.begin(), g_geoVerts.end());
         g_geoVerts.erase(std::unique(g_geoVerts.begin(), g_geoVerts.end()), g_geoVerts.end());
+    }
+
+    // v9: a rule's accepted vertex-buffer vertex counts (vbv, or vbv/vbv2/vbv3/vbv4). A draw's vbVerts is
+    // the whole bound vertex buffer's count, so a model's every layer carries its model's count.
+    bool VbvOk(const Rule& R, unsigned v)
+    {
+        if (!R.vbv)
+            return true;
+        return v == R.vbv || (R.vbv2 && v == R.vbv2) || (R.vbv3 && v == R.vbv3) || (R.vbv4 && v == R.vbv4);
     }
 
     // --- the live lights ----------------------------------------------------------------------------
@@ -364,11 +410,21 @@ namespace
 
     // The spell the local player is casting or channeling, from the addon's comfyCast (cvars.cpp): the
     // spell's name in the client's language (English or Chinese), or -1 when none is known.
+    // v9: the client clears the name at SPELLCAST_STOP (before the release swirls of the cast hand and
+    // while the missile is still flying) and a channel may see a STOP between its channel events, so the
+    // last known spell is kept for kCastGrace seconds after the name is cleared.
+    constexpr double kCastGrace = 2.5;
     int CastSpell()
     {
+        static int lastSpell = -1;
+        static double lastAt = -1.0e30;
         const char* n = CVarsCastName();
         if (!n || !n[0])
+        {
+            if (lastSpell >= 0 && Now() - lastAt <= kCastGrace)
+                return lastSpell;
             return -1;
+        }
         struct CastName { int spell; const char* en; const char* zh; };
         static const CastName kCast[] = {
             { kFireball,       "Fireball",        "\xE7\x81\xAB\xE7\x90\x83\xE6\x9C\xAF" },   // 火球术
@@ -389,7 +445,12 @@ namespace
         };
         for (const CastName& c : kCast)
             if (strcmp(n, c.en) == 0 || strcmp(n, c.zh) == 0)
+            {
+                lastSpell = c.spell;
+                lastAt = Now();
                 return c.spell;
+            }
+        lastSpell = -1;   // another spell's name: no grace from an older cast
         return -1;
     }
 
@@ -431,8 +492,8 @@ namespace
     // is the same line across sessions), at most 400 lines per 30 s window. A signature the budget turned
     // away is not marked seen and is logged in a later window.
     void DiagDraw(const char* kind, UINT nv, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
-                  IDirect3DBaseTexture9* tex, UINT tw, UINT th, unsigned fmt, int ti, DWORD blend, DWORD src,
-                  DWORD dst, DWORD zw, const char* verdict)
+                  unsigned long long vbHash, IDirect3DBaseTexture9* tex, UINT tw, UINT th, unsigned fmt, int ti,
+                  DWORD blend, DWORD src, DWORD dst, DWORD zw, const char* verdict)
     {
         if (!g_cfg.spelllight.log || g_diagWin >= 400)
             return;
@@ -448,10 +509,10 @@ namespace
             g_diagSeen.clear();
         ++g_diagLogged;
         ++g_diagWin;
-        Log("spelllight: draw %s nv=%u %s%s vb=%u stride=%u geo=%s tex %ux%u fmt=%u hash=0x%016llX spelltex=%d(%s) "
+        Log("spelllight: draw %s nv=%u %s%s vb=%u stride=%u geo=%s vbh=0x%016llX tex %ux%u fmt=%u hash=0x%016llX spelltex=%d(%s) "
             "blend=%u src=%u dst=%u zw=%u -> %s",
             kind, nv, vs ? "shader" : "fixed", up ? " UP" : "", vbVerts, stride,
-            geo >= 0 ? SpellGeoName(geo) : "-", tw, th, fmt, hash, ti,
+            geo >= 0 ? SpellGeoName(geo) : "-", vbHash, tw, th, fmt, hash, ti,
             ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not in table" : "deferred", blend, src, dst, zw, verdict);
     }
 }
@@ -521,6 +582,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         vs = nullptr;
     int geo = -1;
     unsigned vbVerts = 0, vbStride = 0;
+    unsigned long long vbHash = 0;
     // Geometry (spellgeo.cpp's table) is only a model's own vertex array: shader draws from a vertex buffer,
     // and only when the vertex count is one the table names (a Lock of the buffer is a GPU readback, and the
     // login scene's fixed-function glows and models share buffers with every count there is: v2 locked them
@@ -538,13 +600,13 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 vbStride = stride;
                 if (GeoVertsKnown(vbVerts))
                 {
-                    geo = SpellAboveGeoOfVB(vb, vbVerts, stride);
+                    geo = SpellAboveGeoOfVB(vb, vbVerts, stride, &vbHash);
                     ++g_nVbHash;
                 }
                 // A buffer larger than the model: the draw's own vertices, when it starts at vertex 0.
                 if (geo < 0 && first == 0 && nv != vbVerts && nv < vbVerts && GeoVertsKnown(nv))
                 {
-                    geo = SpellAboveGeoOfVB(vb, nv, stride);
+                    geo = SpellAboveGeoOfVB(vb, nv, stride, &vbHash);
                     ++g_nVbHash;
                 }
             }
@@ -577,7 +639,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 hit = countOk(nv) || countOk(vbVerts);
             }
         }
-        if (hit && R.vbv && vbVerts != R.vbv)
+        if (hit && !VbvOk(R, vbVerts))
             hit = false;
         if (!hit)
             continue;
@@ -586,7 +648,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (nc == 0)
     {
         DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, vs != nullptr,
-                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw, "no rule");
+                 up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw, "no rule");
         if (tex)
             tex->lpVtbl->Release(tex);
         if (vs)
@@ -614,7 +676,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     {
         ++g_nPtsFail;
         DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
-                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw,
+                 up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw,
                  "MATCH but LampDrawPoints read no vertex");
         if (vs)
             vs->lpVtbl->Release(vs);
@@ -694,12 +756,67 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     const bool nearby = distPlayer >= 0.0f && distPlayer <= kHandRadius;
     const bool tight = distPlayer >= 0.0f && distPlayer <= kTightRadius;
+    // v9: the nearest vertex to the player (a beam's caster end), for kNearBeam.
+    float nearDist = -1.0f;
+    if (haveCam && havePlayer)
+    {
+        float best = 1e30f;
+        for (int i = 0; i < np; ++i)
+        {
+            const float dx = pts[i * 3] + cam[0] - player[0], dy = pts[i * 3 + 1] + cam[1] - player[1],
+                        dz = pts[i * 3 + 2] + cam[2] - player[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best)
+                best = d2;
+        }
+        nearDist = sqrtf(best);
+    }
 
-    // Pick the first candidate whose flags pass.
+    // Pick the first candidate whose flags pass. v9: the shared-effect rules only fire while their own
+    // spell is cast (CastSpell() with its grace period); a rule for another spell is skipped, never given
+    // the rule's default spell (v8's purple Shadow Bolt flash on a Frostbolt release, green Drain Life on
+    // a Drain Soul channel).
+    int castNow = -3;
+    auto cast = [&]() -> int
+    {
+        if (castNow == -3)
+            castNow = CastSpell();
+        return castNow;
+    };
     int rule = -1;
     for (int i = 0; i < nc; ++i)
     {
         const Rule& R = kRules[cand[i]];
+        if (R.flags & kCastFire)
+        {
+            const int cs = cast();
+            if (cs != kFireball && cs != kPyroblast && cs != kSoulFire)
+                continue;
+        }
+        if (R.flags & kCastShadow)
+        {
+            const int cs = cast();
+            if (cs != kShadowBolt && cs != kFrostbolt)
+                continue;
+        }
+        if (R.flags & kCastDrain)
+        {
+            const int cs = cast();
+            if (cs != kDrainLife && cs != kDrainSoul)
+                continue;
+        }
+        if ((R.flags & kCastArcane) && cast() != kArcaneMissiles)
+            continue;
+        if ((R.flags & kCastFrost) && cast() != kFrostbolt)
+            continue;
+        if ((R.flags & kFixed) && vbVerts != 0)
+            continue;
+        if ((R.flags & kNearBeam) && !(nearDist >= 0.0f && nearDist <= kBeamNearRadius))
+        {
+            if (nearDist >= 0.0f)
+                ++g_nNearFail;
+            continue;
+        }
         if (R.flags & kNearPlayer)
         {
             if (!nearby)
@@ -721,7 +838,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (rule < 0)
     {
         DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
-                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw,
+                 up != nullptr, vbVerts, vbStride, geo, vbHash, tex, tw, th, fmt, ti, blend, src, dst, zw,
                  "rule candidate rejected by its flags (not near the player)");
         if (vs)
             vs->lpVtbl->Release(vs);
@@ -1056,9 +1173,9 @@ void SpellLightFrameBegin()
                 by += one;
             }
             Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
-                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (%s), read fails %u, flag rejects "
+                "vb %u geo hits %u lock fails %u; tex none %u not-spell %u deferred %u; matched %u (%s), read fails %u, flag rejects "
                 "%u, camera fails %u, no slot %u; live lights %d, gathered %u",
-                g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, g_nNoTex,
+                g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, SpellAboveVbLockFails(), g_nNoTex,
                 g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live,
                 g_nGathered);
         }
