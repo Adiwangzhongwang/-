@@ -124,6 +124,13 @@
 //   and the next missile's draws, away from the spot, start a new flight. Also the 0.5 s match log
 //   names the draw's texture.
 //
+// v14 (2026-12-31): the warlock's drain beams all showed the first cast's colour. This client draws Drain
+//   Life and Drain Soul with the same beam texture (SoulBeam, hash 0x3AEF) and tints it per spell in the
+//   draw (the vertex colour and/or D3DRS_TEXTUREFACTOR); the addon only sends "channel:warlock" for both.
+//   The rule resolved every warlock channel to Drain Life (green). Now DrawTint reads the draw's tint and
+//   a SoulBeam draw during a warlock channel is Drain Soul when its tint is blue/purple (blue > green),
+//   otherwise Drain Life (green >= blue); the tint is logged with the draw log.
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -629,19 +636,113 @@ namespace
         return out;
     }
 
+    // v14: the draw's colour tint: the mean vertex diffuse colour (when the FVF has one) times
+    // D3DRS_TEXTUREFACTOR. The warlock's drains share one beam texture (SoulBeam) and the game tints it per
+    // spell: Drain Life green, Drain Soul purple. Returns false when the draw has neither a vertex colour
+    // nor a texture factor (rgb stays white).
+    bool DrawTint(IDirect3DDevice9* dev, UINT first, UINT nv, const void* up, UINT upStride, float rgb[3],
+                  unsigned* outFvf, unsigned* outTf)
+    {
+        rgb[0] = rgb[1] = rgb[2] = 1.0f;
+        if (outFvf) *outFvf = 0;
+        if (outTf) *outTf = 0;
+        if (!dev || !nv)
+            return false;
+        auto* d = dev->lpVtbl;
+        DWORD tf = 0xFFFFFFFF;
+        d->GetRenderState(dev, D3DRS_TEXTUREFACTOR, &tf);
+        if (outTf) *outTf = static_cast<unsigned>(tf);
+        const float tr = ((tf >> 16) & 0xFF) / 255.0f, tg = ((tf >> 8) & 0xFF) / 255.0f, tb = (tf & 0xFF) / 255.0f;
+        DWORD fvf = 0;
+        d->GetFVF(dev, &fvf);
+        if (outFvf) *outFvf = static_cast<unsigned>(fvf);
+        bool haveCol = false;
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        if (fvf & D3DFVF_DIFFUSE)
+        {
+            UINT off = 0;
+            const DWORD pm = fvf & D3DFVF_POSITION_MASK;
+            if (pm == D3DFVF_XYZ) off = 12;
+            else if (pm == D3DFVF_XYZRHW) off = 16;
+            else if (pm == D3DFVF_XYZB1) off = 16;
+            else if (pm == D3DFVF_XYZB2) off = 20;
+            else if (pm == D3DFVF_XYZB3) off = 24;
+            else if (pm == D3DFVF_XYZB4) off = 28;
+            else if (pm == D3DFVF_XYZB5) off = 32;
+            else off = 0xFFFFFFFFu;
+            if (off != 0xFFFFFFFFu)
+            {
+                if (fvf & D3DFVF_NORMAL) off += 12;
+                if (fvf & D3DFVF_PSIZE) off += 4;
+                const UINT n = nv < 64 ? nv : 64;
+                IDirect3DVertexBuffer9* vb = nullptr;
+                void* locked = nullptr;
+                UINT stride = upStride;
+                const unsigned char* base = static_cast<const unsigned char*>(up);
+                if (!base)
+                {
+                    UINT voff = 0;
+                    if (SUCCEEDED(d->GetStreamSource(dev, 0, &vb, &voff, &stride)) && vb && stride >= 12 &&
+                        SUCCEEDED(vb->lpVtbl->Lock(vb, voff + first * stride, n * stride, &locked, D3DLOCK_READONLY)) &&
+                        locked)
+                    {
+                        base = static_cast<const unsigned char*>(locked);
+                    }
+                    else
+                    {
+                        if (locked && vb) vb->lpVtbl->Unlock(vb);
+                        if (vb) vb->lpVtbl->Release(vb);
+                        vb = nullptr;
+                    }
+                }
+                else
+                    base += first * stride;
+                if (base && off + 4 <= stride)
+                {
+                    double sr = 0.0, sg = 0.0, sb = 0.0;
+                    UINT cnt = 0;
+                    for (UINT i = 0; i < n; ++i)
+                    {
+                        DWORD c = 0;
+                        memcpy(&c, base + i * stride + off, 4);
+                        sr += ((c >> 16) & 0xFF) / 255.0;
+                        sg += ((c >> 8) & 0xFF) / 255.0;
+                        sb += (c & 0xFF) / 255.0;
+                        ++cnt;
+                    }
+                    if (cnt)
+                    {
+                        r = static_cast<float>(sr / cnt);
+                        g = static_cast<float>(sg / cnt);
+                        b = static_cast<float>(sb / cnt);
+                        haveCol = true;
+                    }
+                }
+                if (locked && vb) vb->lpVtbl->Unlock(vb);
+                if (vb) vb->lpVtbl->Release(vb);
+            }
+        }
+        rgb[0] = (haveCol ? r : 1.0f) * tr;
+        rgb[1] = (haveCol ? g : 1.0f) * tg;
+        rgb[2] = (haveCol ? b : 1.0f) * tb;
+        return haveCol || tf != 0xFFFFFFFF;
+    }
+
     // v10/v12: the spell a rule gives this draw: the rule's own spell, or the player's cast spell for the
     // shared rules (kCastFire, kCastShadow, the beams resolved by texture). cs is the resolved cast state
     // (CastSpell()); the rule-selection loop has already checked that cs is one the rule accepts.
-    int RuleSpell(const Rule& R, int cs)
+    // v14: drain is the spell a SoulBeam draw during a warlock channel is (Drain Life or Drain Soul, from
+    // DrawTint).
+    int RuleSpell(const Rule& R, int cs, int drain = kDrainLife)
     {
         if (R.flags & kCastFire)
             return cs == kFireball || cs == kPyroblast || cs == kSoulFire ? cs : kFireball;
         if (R.flags & kCastShadow)
             return cs == kFrostbolt ? kFrostbolt : kShadowBolt;
         if (R.flags & kCastDrain)
-            return cs == kHealthFunnel ? kHealthFunnel : cs == kDrainSoul ? kDrainSoul : kDrainLife;
+            return cs == kHealthFunnel ? kHealthFunnel : cs == kDrainSoul ? kDrainSoul : cs == kChannelWarlock ? drain : kDrainLife;
         if (R.flags & kDrainGlow)
-            return cs == kDrainSoul ? kDrainSoul : kDrainLife;
+            return cs == kDrainSoul ? kDrainSoul : cs == kChannelWarlock ? drain : kDrainLife;
         if (R.flags & kPurpleBeam)
             return cs == kMindFlay ? kMindFlay : kDrainSoul;
         if (R.flags & kManaBeam)
@@ -655,11 +756,11 @@ namespace
     // effects never light. The rule's spell must be the player's cast state: the shared rules take it
     // (RuleSpell), a warlock channel covers its four spells, and Chain Lightning's hand is Lightning Bolt's
     // models.
-    bool OwnCastOk(const Rule& R, int cs)
+    bool OwnCastOk(const Rule& R, int cs, int drain = kDrainLife)
     {
         if (cs < 0 || cs == kChannelOther)
             return false;
-        const int sp = RuleSpell(R, cs);
+        const int sp = RuleSpell(R, cs, drain);
         if (cs == sp)
             return true;
         if (cs == kChannelWarlock)
@@ -1045,6 +1146,40 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             castNow = CastSpell();
         return castNow;
     };
+    // v14: the warlock's drains share one beam texture (SoulBeam) and the game tints it per spell (Drain
+    // Life green, Drain Soul purple): read the draw's tint once when a warlock channel is being resolved.
+    // Blue over green = Drain Soul, otherwise Drain Life. The tint is logged with the draw log.
+    int drainSpell = kDrainLife;
+    bool tintTried = false;
+    auto drainByTint = [&]() -> int
+    {
+        if (!tintTried)
+        {
+            tintTried = true;
+            float rgb[3];
+            unsigned fvf = 0, tf = 0;
+            const bool got = DrawTint(dev, first, nv, up, upStride, rgb, &fvf, &tf);
+            if (got)
+                drainSpell = rgb[2] > rgb[1] ? kDrainSoul : kDrainLife;
+            if (g_cfg.spelllight.log)
+            {
+                static double lastTintLog = 0.0;
+                if (now - lastTintLog > 0.5)
+                {
+                    lastTintLog = now;
+                    DWORD a1 = 0, a2 = 0, op = 0;
+                    d->GetTextureStageState(dev, 0, D3DTSS_COLORARG1, &a1);
+                    d->GetTextureStageState(dev, 0, D3DTSS_COLORARG2, &a2);
+                    d->GetTextureStageState(dev, 0, D3DTSS_COLOROP, &op);
+                    Log("spelllight: beam tint %.2f %.2f %.2f (fvf 0x%X, tf 0x%08X, stage %u/%u/%u) -> %s",
+                        rgb[0], rgb[1], rgb[2], fvf, tf, static_cast<unsigned>(a1), static_cast<unsigned>(a2),
+                        static_cast<unsigned>(op), drainSpell == kDrainSoul ? "Drain Soul" : "Drain Life");
+                }
+            }
+        }
+        return drainSpell;
+    };
+    auto drainFor = [&](int cs) -> int { return cs == kChannelWarlock ? drainByTint() : kDrainLife; };
     int rule = -1;
     char why[160] = "";
     auto reject = [&](const char* s)
@@ -1121,7 +1256,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 continue;
             }
         }
-        if (!OwnCastOk(R, cast()))
+        if (!OwnCastOk(R, cast(), drainFor(cast())))
         {
             reject("not the player's cast");
             continue;
@@ -1206,7 +1341,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     // Life / Drain Soul (v10: Health Funnel / Drain Soul by the addon's name, otherwise Drain Life; the
     // purple beam Mind Flay or Drain Soul; the mana beam Drain Mana; the red beam Health Funnel). Without a
     // cast name they keep the rule's own spell. v12: RuleSpell, shared with OwnCastOk.
-    int spell = RuleSpell(R, cast());
+    int spell = RuleSpell(R, cast(), drainFor(cast()));
     if (spell < 0 || spell >= kSpellCount)
         spell = R.spell;
     const int role = ((R.flags & kRoleByPlayer) && !nearby) ? kMissile : R.role;
