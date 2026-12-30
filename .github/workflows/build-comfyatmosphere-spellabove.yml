@@ -17,7 +17,7 @@ name: build-comfyatmosphere-spellabove
 # Other spells follow on the same logic once these two are confirmed in game.
 #
 # v14 (2026-12-31): warlock drain beams coloured per spell: SoulBeam draws during a warlock channel take
-# Drain Soul when the draw's tint is blue/purple, Drain Life when green.
+# their spell from the draw's tint (green Drain Life, purple Drain Soul, blue Drain Mana, red Health Funnel).
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -171,6 +171,7 @@ jobs:
           grep -n "drainByTint" comfyatmosphere/src/spelllight.cpp
           grep -n "drainFor" comfyatmosphere/src/spelllight.cpp
           grep -n "beam tint" comfyatmosphere/src/spelllight.cpp
+          grep -n "r > g ? kDrainSoul : kDrainMana" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
