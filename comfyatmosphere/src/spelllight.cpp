@@ -94,6 +94,19 @@
 //     state is logged ("cast state -> Fireball (comfyCast '火球术')"), and the night state is logged at
 //     start too.
 //
+// v11 (2026-12-31): the owner's report: turning 技能光照 on drops the frame rate although nobody casts.
+//   The client makes ~700-1400 draw calls a frame (2.8-3.1 million per 30 s in a city, 260-470 thousand of
+//   them additive) and the hook was called for every one of them: NightOn() (the client clock read and the
+//   night weight) and GetRenderState on each draw, the full texture / vertex-buffer / rule inspection on
+//   each additive draw. Now the hook does one branch per draw and watches only while the player is casting
+//   or channeling a spell it knows (comfyCast, with the kCastGrace after the client clears it) or a light is
+//   still alive: the cast state, the night weight and the live-light test are taken once a frame in
+//   SpellLightFrameBegin (g_watch). Idle with the switch on the game is as without this file; during a cast
+//   the inspection runs as before. With it, other units' spell effects no longer light up on their own (the
+//   owner's "no false lights": other players' purple glows); the player's own cast, its release swirls and
+//   the flying missile (within the grace) still do. Also, while logging is off, the two render states that
+//   only the draw log names (SRCBLEND, ZWRITEENABLE) are no longer queried.
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -428,6 +441,11 @@ namespace
     };
     Live g_live[kMaxSlots];
     unsigned g_frameNo = 0;
+    // v11: taken once a frame in SpellLightFrameBegin. g_watch: watch the draws this frame (the player is
+    // casting or channeling a spell we know, or a light is still alive); idle, the per-draw hook is one
+    // branch. g_nightOn: NightOn() of this frame.
+    bool  g_watch = false;
+    float g_nightOn = 0.0f;
 
     Live* SlotOf(int spell, int role)
     {
@@ -733,8 +751,11 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
 {
     if (!dev || !g_cfg.master || !g_cfg.spelllight.enabled || !nv)
         return;
-    if (NightOn() <= 0.0f)
-        return;   // v8: spell lights are a night effect only; by day the game is exactly as without this file
+    // v11: one branch while the player casts nothing and no light is alive (see g_watch, SpellLightFrameBegin).
+    // The client makes 700-1400 draw calls a frame; the night weight and the cast state are taken once a
+    // frame there, not here.
+    if (!g_watch)
+        return;
     ++g_nGate;
     auto* d = dev->lpVtbl;
 
@@ -750,8 +771,12 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     d->GetRenderState(dev, D3DRS_BLENDOP, &op);
     if (op != D3DBLENDOP_ADD)
         return;
-    d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
-    d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
+    if (g_cfg.spelllight.log)
+    {
+        // v11: only the draw log names these two; without logging they are not queried.
+        d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
+        d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
+    }
     ++g_nAdd;
 
     ResolveTables();
@@ -1294,7 +1319,7 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
 {
     if (!g_cfg.master || !g_cfg.spelllight.enabled || !cam || !out || max <= 0)
         return 0;
-    const float night = NightOn();
+    const float night = g_nightOn;   // v11: taken once a frame (SpellLightFrameBegin)
     if (night <= 0.0f)
         return 0;   // v8: night only
     const SpellLightSettings& sc = g_cfg.spelllight;
@@ -1394,7 +1419,7 @@ bool SpellLightActive()
 {
     if (!g_cfg.master || !g_cfg.spelllight.enabled)
         return false;
-    if (NightOn() <= 0.0f)
+    if (g_nightOn <= 0.0f)
         return false;   // v8: night only (lampglow.cpp then leaves the frame exactly as without this file)
     const double now = Now();
     for (const Live& L : g_live)
@@ -1408,6 +1433,8 @@ void SpellLightFrameBegin()
     ++g_frameNo;
     const double now = Now();
     const float night = NightOn();
+    g_nightOn = night;
+    g_watch = false;
     if (g_cfg.spelllight.enabled)
     {
         // v8: the night gate's changes, once each, in the log (hour and weight), so a test's log shows
@@ -1429,6 +1456,19 @@ void SpellLightFrameBegin()
     for (Live& L : g_live)
         if (L.used && (night <= 0.0f || now - L.seen >= kFadeOut + 0.3))
             L.used = false;
+
+    // v11: the per-draw hook's gate, once a frame: at night, while the player is casting or channeling a spell
+    // we know (comfyCast, with the kCastGrace after the client clears it) or a light is still alive. CastSpell
+    // is called every frame so the cast state is logged even by day. Idle: no draw is inspected.
+    if (g_cfg.spelllight.enabled)
+    {
+        const int cs = CastSpell();
+        bool live = false;
+        for (const Live& L : g_live)
+            if (L.used && now - L.seen < kFadeOut + 0.3)
+                live = true;
+        g_watch = night > 0.0f && ((cs >= 0 && cs < kSpellCount) || cs == kChannelWarlock || live);
+    }
 
     // Every 30 s: what the last 30 s saw. Counters are then cleared.
     static double lastStats = 0.0;
@@ -1480,6 +1520,8 @@ void SpellLightReset()
     for (bool& b : g_ruleLogged)
         b = false;
     g_tablesReady = false;
+    g_watch = false;
+    g_nightOn = 0.0f;
     g_diagSeen.clear();
     g_diagLogged = 0;
     g_diagWin = 0;
