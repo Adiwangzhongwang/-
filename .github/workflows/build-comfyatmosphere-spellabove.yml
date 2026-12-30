@@ -60,6 +60,8 @@ jobs:
           grep -n "SpellLightReset" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "LampDrawPoints" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
           grep -n "LampViewToCamRel" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "kMaxPts   = 256" comfyatmosphere/src/spelllight.cpp
+          grep -n 'light placed by' comfyatmosphere/src/spelllight.cpp
           grep -n "0.026f" comfyatmosphere/src/spelllight.cpp
           grep -n 'shockwave10", 0ULL, 4, 8' comfyatmosphere/src/spelllight.cpp
           grep -n "SpellAboveGeoOfVB" comfyatmosphere/src/spellabove.h comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
