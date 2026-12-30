@@ -453,10 +453,7 @@ namespace
     // time after which to try again (do not remember a miss for good: that took the fireball out, v8.1).
     // rehashAt: when this object may be re-hashed again on a vertex-count mismatch (v15; 0 = at once).
     // checked: when the content was last hashed; an accepted entry is re-hashed after kTtlSec (v15).
-    // hash: the top-mip hash the answer was made from (0 if never hashed); kept so an async caller can look
-    // the hash up in its own tables (particle textures the spelltex table does not hold).
-    struct TexCache { int idx; unsigned int w, h, fmt; double retryAt; double rehashAt; double checked;
-                      unsigned long long hash; };
+    struct TexCache { int idx; unsigned int w, h, fmt; double retryAt; double rehashAt; double checked; };
     std::unordered_map<unsigned long long, TexCache> g_cache;
 
     // v13: a texture's address is not its identity. The client unloads a spell's model when it is no longer
@@ -505,11 +502,6 @@ namespace
     // count does not match the cached texture, throttled per object and bounded by the same lock budget.
     constexpr double kRecheckSec = 0.25;      // a forced re-hash of one object at most this often
     constexpr double kTtlSec     = 1.0;       // an accepted entry is re-hashed at most this often
-    // v19: the TTL re-hash is off. Every re-hash is a LockRect on a default-pool texture (a full GPU
-    // readback and sync); with an AOE field's many spell textures live it fired several times a second,
-    // each a frame hitch. SpellTexRecheck (a vertex count mismatch) remains the backstop for a texture
-    // object the client reused for another picture; on = the old periodic re-hash, for debugging only.
-    constexpr bool   kTtlRehash  = false;
     unsigned g_texRehashes = 0;               // re-hashes of accepted entries (SpellTexStats out[5])
 
     // Cost guard (v8.4): LockRect on a texture the GPU is using makes the driver copy it back and wait. Each
@@ -587,7 +579,7 @@ namespace
             // not a DXT texture, or a size and format no spell texture has: never a spell texture; remember it
             if (g_cache.size() > 8000)
                 g_cache.clear();
-            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
+            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now() };
             return -1;
         }
         if (g_texFrameMs >= kLockBudgetMs)
@@ -606,15 +598,14 @@ namespace
             ++g_texFails;
             if (g_cache.size() > 8000)
                 g_cache.clear();
-            g_cache[key] = { -1, w, h, fmt, Now() + kFailRetrySec, 0.0, 0.0, 0 };
+            g_cache[key] = { -1, w, h, fmt, Now() + kFailRetrySec, 0.0, 0.0 };
             return -2;                                  // busy: try again shortly, never cache the miss for good
         }
         const unsigned rowBytes = (w / 4) * blocks;
         const unsigned rows = h / 4;
-        unsigned long long hv = 0;
         if (lr.Pitch >= static_cast<INT>(rowBytes))
         {
-            hv = 0xcbf29ce484222325ULL;
+            unsigned long long hv = 0xcbf29ce484222325ULL;
             for (unsigned y = 0; y < rows; ++y)
             {
                 const unsigned char* p = static_cast<const unsigned char*>(lr.pBits) + y * lr.Pitch;
@@ -633,7 +624,7 @@ namespace
         ++g_texLocks;
         if (g_cache.size() > 8000)
             g_cache.clear();
-        g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now(), hv };
+        g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now() };
         return idx;
     }
 }
@@ -670,7 +661,7 @@ int SpellTexIndex(IDirect3DBaseTexture9* tex)
             // v15 (plan B): an accepted entry is re-hashed after kTtlSec, in case the client replaced the
             // picture in this object (same size and format) without us seeing the write. Bounded by the
             // same lock budget as any first hash; if deferred, the cached answer stands for this frame.
-            if (kTtlRehash && Now() - it->second.checked >= kTtlSec)
+            if (Now() - it->second.checked >= kTtlSec)
             {
                 const int again = HashTex(t, w, h, fmt, key);   // may rehash g_cache; `it` not used after
                 if (again != -2)
@@ -690,300 +681,6 @@ int SpellTexIndex(IDirect3DBaseTexture9* tex)
         }
     }
     return HashTex(t, w, h, fmt, key);
-}
-
-// --- asynchronous readback (2026-12-26) ----------------------------------------------------------------
-// LockRect on a default-pool texture makes the driver copy the image back and wait for the GPU: a frame
-// hitch of a millisecond or more (v8.1: every DXT draw locked again, 144 fps -> 5). The spell light must
-// not cost a frame (the owner, 2026-12-26), so a texture the cache does not know is copied on the GPU into
-// a D3DPOOL_SYSTEMMEM texture with UpdateTexture (queued on the device, no wait), and the copy is hashed a
-// couple of frames later: LockRect on a system-memory texture is a plain CPU read.
-//
-// v20.1 (2026-12-29): the first async build left the spell lights dead (no light and not one diagnostic
-// line). Every spell light goes through this lookup, so a copy that never resolves, a copy that could not
-// start, or a copy whose hash does not match the table silences ALL of them at once. The async path is now
-// self-healing: a pending copy that is never asked for again is dropped (it cannot fill the six slots), an
-// async "not in the table" answer is cross-checked against the synchronous hash for the first few textures,
-// and when the copy cannot be trusted (CreateTexture / UpdateTexture / LockRect failed, or the two hashes
-// disagree) the lookup switches to the synchronous cached SpellTexIndex for the rest of the session and
-// says why in the log. A synchronous lookup locks each texture object once (then cached): the fallback is
-// the old, working behaviour, never a dead light.
-unsigned g_frame = 0;
-constexpr int kMaxPending = 6;
-struct PendingCopy
-{
-    IDirect3DTexture9* sys;
-    unsigned w, h, fmt;
-    unsigned dueFrame;
-    unsigned long long hash;
-    int idx;
-    bool hashed;
-};
-std::unordered_map<unsigned long long, PendingCopy> g_pending;
-std::unordered_map<unsigned long long, double> g_forgetAt;
-unsigned g_asyncStarted = 0, g_asyncDone = 0, g_asyncFail = 0, g_asyncVerify = 0;
-bool     g_asyncOff = false;      // the copy readback failed or disagreed: synchronous hash from now on
-HRESULT  g_copyHr = S_OK;         // why the last copy could not start
-bool     g_copyCreate = true;     // true: CreateTexture(SYSTEMMEM) failed; false: UpdateTexture failed
-bool     g_asyncLogged = false;   // the first resolved copy is reported once
-
-void DropPending(std::unordered_map<unsigned long long, PendingCopy>::iterator it)
-{
-    if (it->second.sys)
-        it->second.sys->lpVtbl->Release(it->second.sys);
-    g_pending.erase(it);
-}
-
-bool StartCopy(IDirect3DDevice9* dev, IDirect3DTexture9* t, unsigned w, unsigned h, unsigned fmt,
-               unsigned long long key, unsigned levels)
-{
-    IDirect3DTexture9* sys = nullptr;
-    g_copyCreate = true;
-    g_copyHr = dev->lpVtbl->CreateTexture(dev, w, h, levels, 0, static_cast<D3DFORMAT>(fmt), D3DPOOL_SYSTEMMEM, &sys,
-                                          nullptr);
-    if (FAILED(g_copyHr) || !sys)
-        return false;
-    g_copyCreate = false;
-    g_copyHr = dev->lpVtbl->UpdateTexture(dev, reinterpret_cast<IDirect3DBaseTexture9*>(t),
-                                          reinterpret_cast<IDirect3DBaseTexture9*>(sys));
-    if (FAILED(g_copyHr))
-    {
-        sys->lpVtbl->Release(sys);
-        return false;
-    }
-    PendingCopy p = {};
-    p.sys = sys;
-    p.w = w;
-    p.h = h;
-    p.fmt = fmt;
-    p.dueFrame = g_frame + 2;
-    p.idx = -1;
-    g_pending[key] = p;
-    ++g_asyncStarted;
-    return true;
-}
-
-// Hash the system-memory copy's top mip (a CPU read: no GPU wait) and look it up in the spelltex table.
-int HashSys(PendingCopy& p, unsigned long long& hashOut)
-{
-    hashOut = 0;
-    D3DLOCKED_RECT lr = {};
-    if (FAILED(p.sys->lpVtbl->LockRect(p.sys, 0, &lr, nullptr, D3DLOCK_READONLY)) || !lr.pBits)
-        return -1;
-    const unsigned fk = p.fmt == D3DFMT_DXT1 ? 0u : (p.fmt == D3DFMT_DXT3 ? 1u : 7u);
-    const int blocks = fk == 0 ? 8 : 16;
-    const unsigned rowBytes = (p.w / 4) * blocks;
-    const unsigned rows = p.h / 4;
-    unsigned long long hv = 0xcbf29ce484222325ULL;
-    if (lr.Pitch >= static_cast<INT>(rowBytes))
-    {
-        for (unsigned y = 0; y < rows; ++y)
-        {
-            const unsigned char* q = static_cast<const unsigned char*>(lr.pBits) + y * lr.Pitch;
-            for (unsigned x = 0; x < rowBytes; ++x)
-            {
-                hv ^= q[x];
-                hv *= 0x100000001b3ULL;
-            }
-        }
-    }
-    p.sys->lpVtbl->UnlockRect(p.sys, 0);
-    hashOut = hv;
-    return FindHash(hv);
-}
-
-// The synchronous lookup (SpellTexIndex, cached: each texture object is locked once) that also reports the
-// top-mip hash the answer was made from, for the particle tables that key on the hash. Used by the async
-// lookup's fallback and cross-check.
-int SpellTexIndexHashed(IDirect3DBaseTexture9* tex, unsigned long long* hashOut)
-{
-    if (hashOut)
-        *hashOut = 0;
-    const int idx = SpellTexIndex(tex);
-    if (!tex || tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
-        return idx;
-    auto it = g_cache.find(TexObjectKey(tex));
-    if (it != g_cache.end())
-    {
-        if (it->second.idx >= 0)
-        {
-            if (hashOut)
-                *hashOut = SpellTexHash(it->second.idx);
-        }
-        else if (hashOut && it->second.hash)
-        {
-            *hashOut = it->second.hash;
-        }
-    }
-    return idx;
-}
-
-int SpellTexIndexAsync(IDirect3DDevice9* dev, IDirect3DBaseTexture9* tex, unsigned long long* hashOut)
-{
-    if (hashOut)
-        *hashOut = 0;
-    if (g_asyncOff)
-        return SpellTexIndexHashed(tex, hashOut);
-    ++g_texCalls;
-    if (!tex || tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
-        return -1;
-    auto* t = reinterpret_cast<IDirect3DTexture9*>(tex);
-    D3DSURFACE_DESC d = {};
-    if (FAILED(t->lpVtbl->GetLevelDesc(t, 0, &d)))
-        return -1;
-    const unsigned w = d.Width, h = d.Height, fmt = static_cast<unsigned>(d.Format);
-    const unsigned long long key = TexObjectKey(tex);
-    // Not a DXT texture, or a size and format no spell texture has: never a spell texture, no copy needed.
-    const unsigned fk = fmt == D3DFMT_DXT1 ? 0u : (fmt == D3DFMT_DXT3 ? 1u : (fmt == D3DFMT_DXT5 ? 7u : 0xFFu));
-    const int blocks = fk == 0 ? 8 : (fk == 1 || fk == 7 ? 16 : 0);
-    if (!blocks || (w % 4) != 0 || (h % 4) != 0 || w < 4 || h < 4 || w > 4096 || h > 4096 ||
-        !SizeInTable(w, h, fk))
-    {
-        auto neg = g_cache.find(key);
-        if (neg == g_cache.end() || neg->second.idx >= 0 || neg->second.w != w || neg->second.h != h ||
-            neg->second.fmt != fmt)
-        {
-            if (g_cache.size() > 8000)
-                g_cache.clear();
-            g_cache[key] = { -1, w, h, fmt, 0.0, 0.0, Now(), 0 };
-        }
-        return -1;
-    }
-    // 1) a copy in flight (or finished and waiting to be hashed)
-    auto pit = g_pending.find(key);
-    if (pit != g_pending.end())
-    {
-        if (pit->second.w == w && pit->second.h == h && pit->second.fmt == fmt)
-        {
-            PendingCopy& p = pit->second;
-            if (!p.hashed)
-            {
-                if (g_frame < p.dueFrame)
-                    return -2;                                  // the GPU copy is still on its way
-                unsigned long long hv = 0;
-                const int idx = HashSys(p, hv);
-                ++g_asyncDone;
-                if (!g_asyncLogged)
-                {
-                    g_asyncLogged = true;
-                    Log("spelltex: async hash: first texture read from the system-memory copy: hash %016llx -> index %d", hv, idx);
-                }
-                if (!hv)
-                {
-                    // the system-memory copy could not be locked: the copy is useless, use the sync hash
-                    ++g_asyncFail;
-                    DropPending(pit);
-                    g_asyncOff = true;
-                    Log("spelltex: async copy: the system-memory copy could not be read back; hashing synchronously from now on");
-                    return SpellTexIndexHashed(tex, hashOut);
-                }
-                if (idx < 0 && g_asyncVerify < 24)
-                {
-                    // An async miss silences the spell light for that texture. Check the first few misses
-                    // against the synchronous hash: if the table knows the texture after all, the copy
-                    // readback cannot be trusted.
-                    ++g_asyncVerify;
-                    unsigned long long shv = 0;
-                    const int sidx = SpellTexIndexHashed(tex, &shv);
-                    if (sidx >= 0)
-                    {
-                        g_asyncOff = true;
-                        DropPending(pit);
-                        Log("spelltex: async copy hash %016llx missed the table but the synchronous hash %016llx is index %d: "
-                            "the copy readback is unreliable, hashing synchronously from now on", hv, shv, sidx);
-                        if (hashOut)
-                            *hashOut = shv;
-                        return sidx;
-                    }
-                    if (sidx == -2)
-                    {
-                        DropPending(pit);                      // the sync hash was deferred: ask again next draw
-                        return -1;
-                    }
-                }
-                p.hash = hv;
-                p.idx = idx;
-                p.hashed = true;
-                if (g_cache.size() > 8000)
-                    g_cache.clear();
-                g_cache[key] = { idx, w, h, fmt, 0.0, Now() + kRecheckSec, Now(), hv };
-            }
-            if (hashOut)
-                *hashOut = p.hash;
-            const int r = p.idx;
-            DropPending(pit);
-            return r;
-        }
-        DropPending(pit);                                   // same object, another picture/size
-    }
-    // 2) cached answer
-    auto it = g_cache.find(key);
-    if (it != g_cache.end() && it->second.w == w && it->second.h == h && it->second.fmt == fmt)
-    {
-        const int cached = it->second.idx;
-        if (cached >= 0)
-        {
-            ++g_texHits;
-            if (hashOut)
-                *hashOut = SpellTexHash(cached);
-            return cached;
-        }
-        if (it->second.retryAt <= 0.0 || Now() < it->second.retryAt)
-        {
-            ++g_texHits;
-            if (hashOut && it->second.hash)
-                *hashOut = it->second.hash;                 // hashed, just not in the spelltex table
-            return cached;
-        }
-    }
-    // 3) new texture: copy on the GPU now, hash the copy two frames later. A copy nobody asked for again
-    // (an effect that lived less than two frames) is dropped after a few frames instead of filling the six
-    // slots for good.
-    for (auto itp = g_pending.begin(); itp != g_pending.end();)
-    {
-        if (g_frame > itp->second.dueFrame + 8)
-        {
-            if (itp->second.sys)
-                itp->second.sys->lpVtbl->Release(itp->second.sys);
-            itp = g_pending.erase(itp);
-        }
-        else
-            ++itp;
-    }
-    if (dev && static_cast<int>(g_pending.size()) < kMaxPending)
-    {
-        const unsigned levels = t->lpVtbl->GetLevelCount(t);
-        if (StartCopy(dev, t, w, h, fmt, key, levels ? levels : 1))
-            return -2;
-        // the copy could not be created or queued: the async readback does not work on this device
-        ++g_asyncFail;
-        g_asyncOff = true;
-        Log("spelltex: async copy: %s failed (0x%08lx) for %ux%u fmt %u, %u levels; hashing synchronously from now on",
-            g_copyCreate ? "CreateTexture(SYSTEMMEM)" : "UpdateTexture", static_cast<unsigned long>(g_copyHr), w, h, fmt,
-            levels);
-        return SpellTexIndexHashed(tex, hashOut);
-    }
-    // 4) six copies already in flight: hash synchronously this time (cached, bounded by the frame's budget).
-    ++g_asyncFail;
-    return SpellTexIndexHashed(tex, hashOut);
-}
-
-void SpellTexForget(IDirect3DBaseTexture9* tex)
-{
-    if (!tex || tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
-        return;
-    const unsigned long long key = TexObjectKey(tex);
-    const double now = Now();
-    auto fit = g_forgetAt.find(key);
-    if (fit != g_forgetAt.end() && now - fit->second < 0.5)
-        return;
-    if (g_forgetAt.size() > 4000)
-        g_forgetAt.clear();
-    g_forgetAt[key] = now;
-    g_cache.erase(key);
-    auto pit = g_pending.find(key);
-    if (pit != g_pending.end())
-        DropPending(pit);
 }
 
 // v15: a mesh draw whose vertex count does not match the spell texture the cache names may be a stale
@@ -1016,23 +713,6 @@ int SpellTexRecheck(IDirect3DBaseTexture9* tex)
 
 void SpellTexFrame()
 {
-    g_texFrameMs = 0.0;
-    ++g_frame;
-}
-
-// The DeBUG button (/atmos spellfix): drop every cached answer, negative entries included, so every spell
-// texture is hashed afresh on its next draw. A texture the client reused for another picture (or one that
-// was refused while the lock budget was spent or the texture was busy) is recognised again at once.
-void SpellTexReset()
-{
-    g_cache.clear();
-    for (auto& kv : g_pending)
-        if (kv.second.sys)
-            kv.second.sys->lpVtbl->Release(kv.second.sys);
-    g_pending.clear();
-    g_forgetAt.clear();
-    g_texCalls = g_texHits = g_texLocks = g_texFails = g_texSkips = g_texRehashes = 0;
-    g_texLockMs = 0.0;
     g_texFrameMs = 0.0;
 }
 

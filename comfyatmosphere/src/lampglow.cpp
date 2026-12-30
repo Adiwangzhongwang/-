@@ -75,11 +75,6 @@ namespace
     constexpr int kTileLights = 32;  // the most lights a tile draws; [lamps] maxLights is clamped to this
     constexpr int kTilesX = 8, kTilesY = 6;
     constexpr int kFineX = kTilesX * 2, kFineY = kTilesY * 2;   // a full tile is drawn as its four quarters
-    // A spell light's halo (the additive glow in the air) is drawn with this reach, not the light's 10-yard
-    // reach on surfaces: the halo is brightest within a couple of yards of the orb, and its reach is what
-    // the glow pass's tiles are sized by. At 10 yards one spell light claimed 20 of the screen's 48 tiles
-    // every frame it burned (the owner: no frame cost at all, 2026-12-26); at 4.5 yards it is 1 to 4.
-    constexpr float kSpellGlowReach = 4.5f;
     constexpr int kVariants = 5;     // the shaders, by how many lights they loop over
     const int     kVariantLights[kVariants] = { 0, 4, 8, 16, 32 };
     const char*   kVariantText[kVariants]   = { "0", "4", "8", "16", "32" };
@@ -104,7 +99,6 @@ float4 gInv2 : register(c2);
 float4 gInv3 : register(c3);
 float4 gZ    : register(c4);        // the world viewport's MinZ, 1 / (MaxZ - MinZ), -, softness^2
 float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage
-float4 gDk   : register(c6);        // the night's factor on the world (xyz): a spell glow lifts its tint
 #if NL > 0
 float4 gPos[NL] : register(c8);      // each light: camera-relative position, 1 / reach^2
 float4 gCol[NL] : register(c40);     // each light: colour x gain x density x fade
@@ -122,7 +116,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         return float4(saturate(len / 50.0).xxx, 0.0);                      // debug 2: distance read, white = 50 yd
     len += gM.x;
     float3 sum = 0.0;
-    float  scov = 0.0;
     // Unrolled: a loop indexes the arrays by comparing against every element, 32 compares a light. And
     // with no break: an early break after the last light compiled so that the first light's glow was lost,
     // and the nearest lamp never glowed (2026-09-28). An unused slot has a reach too short to pass the test.
@@ -137,19 +130,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         {
             float rh = rsqrt(h2);
             float g  = (atan((len - t0) * rh) + atan(t0 * rh)) * rh;
-            float gk = g * w * w;
-            sum += gCol[i].rgb * gk;
-            if (gCol[i].a > 0.5)
-                scov = max(scov, gk);
+            sum += gCol[i].rgb * (g * w * w);
         }
     }
 #endif
-    // A spell's glow (gCol.a = 1) is added over the night-darkened scene, which the moonlight tint leaves
-    // blue: a warm glow over that blue read lavender (the owner, 2026-12-26). Under the glow's core the
-    // night's tint is lifted toward neutral (only upwards: an additive pass cannot subtract) in proportion
-    // to the glow, so the halo keeps the spell's own hue. By day gDk is 1 and the lift is 0.
-    float3 dk = clamp(gDk.rgb, 0.0, 1.0);
-    sum += max(max(max(dk.x, dk.y), dk.z) - dk, 0.0) * saturate(scov * 0.25);
     // Nothing but a plain number in 0..16 leaves here: a NaN fails both tests.
     sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
     return float4(sum, 0.0);
@@ -196,12 +180,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     N = dot(N, P) > 0.0 ? -N : N;
     float3 dark = float3(gZ.zw, gN.x);
     float3 sky  = gN.yzw;
+    float  da   = min(min(min(dark.r, dark.g), dark.b), 1.0);
     float  sa   = min(min(min(sky.r, sky.g), sky.b), 1.0);
     if (raw >= 0.99999)
         return float4(sky - sa, sa);                                       // the sky: nothing to light
     float3 sum = 0.0;
-    float3 ssum = 0.0;
-    float  scov = 0.0;
 #if NL > 0
     [unroll] for (int i = 0; i < NL; ++i)                                   // no break: see the glow shader
     {
@@ -217,27 +200,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (gCol[i].a > 0.5)
                 ndl = saturate(0.45 + 0.55 * ndl);
             // A torch's falloff; held at its value half a yard out, so a lamp's own post does not burn white.
-            float s = ndl * w * w / max(0.7 * dist + 0.03 * d2, 0.36);
-            if (gCol[i].a > 0.5)
-            {
-                ssum += gCol[i].rgb * s;
-                scov = max(scov, s);
-            }
-            else
-                sum += gCol[i].rgb * s;
+            sum += gCol[i].rgb * (ndl * w * w / max(0.7 * dist + 0.03 * d2, 0.36));
         }
     }
 #endif
     sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
-    ssum = (ssum >= 0.0 && ssum < 16.0) ? ssum : 0.0;
-    // A spell light keeps its own hue: the night's moon tint (blue) is taken out of the surface under it in
-    // proportion to the light's falloff, so the warm light does not read lavender over the blue night
-    // (the owner, 2026-12-26). By day dark is 1 and the mix changes nothing.
-    float3 f   = dark + sum;
-    float  cov = saturate(scov * 1.5);
-    f = lerp(f, dot(f, float3(0.2126, 0.7152, 0.0722)).xxx, cov) + ssum;
-    float  fa  = min(min(min(f.r, f.g), f.b), 1.0);
-    return float4(f - fa, fa);
+    return float4(sum + dark - da, da);
 }
 )HLSL";
 
@@ -430,13 +398,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 }
 
-// How dark it is by the game clock: 0 by day, 1 at night, a straight ramp over [night] fade hours from dusk
-// and from dawn (sun.cpp's NightWeight). The spell lights are a night effect (spelllight.cpp): they fade
-// out with the dusk's end and in with the dawn's, and are out all day.
-float LampGlowNightWeight()
+// The spell lights follow the lamps' daytime strength (2026-12-22, the owner): DayScale, the same share the
+// lamps' own glow and surface light get ([lamps] day by day, 1 at night, [lamps] indoors inside a building).
+float LampGlowDayScale()
 {
-    float hour = 0.0f;
-    return ClientHour(hour) ? NightWeight(hour) : 1.0f;
+    return DayScale();
 }
 
 // The lamps' own part: the glow and their light on surfaces.
@@ -600,8 +566,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
 
     // Each light's constants, with the fog's fade and the gain folded into its colour. A light the fog hides
     // completely is left out of the glow, and one that lights no surface out of the surface pass.
-    static float pos[kLampsMax * 4], posGlow[kLampsMax * 4], col[kLampsMax * 4], scol[kLampsMax * 4];
-    static float vis[kLampsMax], mist[kLampsMax], glowReach[kLampsMax];
+    static float pos[kLampsMax * 4], col[kLampsMax * 4], scol[kLampsMax * 4], vis[kLampsMax], mist[kLampsMax];
     static bool  glows[kLampsMax], shines[kLampsMax];
     for (int i = 0; i < found; ++i)
     {
@@ -640,10 +605,6 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         shines[i] = ks > 0.0f && (L.spell || l.surface > 0.0f);
         pos[i * 4 + 0] = L.pos[0]; pos[i * 4 + 1] = L.pos[1]; pos[i * 4 + 2] = L.pos[2];
         pos[i * 4 + 3] = 1.0f / (L.reach * L.reach);
-        const float gr = L.spell && L.reach > kSpellGlowReach ? kSpellGlowReach : L.reach;
-        glowReach[i] = gr;
-        posGlow[i * 4 + 0] = L.pos[0]; posGlow[i * 4 + 1] = L.pos[1]; posGlow[i * 4 + 2] = L.pos[2];
-        posGlow[i * 4 + 3] = 1.0f / (gr * gr);
         for (int c = 0; c < 3; ++c)
         {
             col[i * 4 + c]  = L.colour[c] * k;
@@ -664,8 +625,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         bool split[kTilesX * kTilesY];
     };
     static Layer glowL, surfL;
-    static int  spansG[kLampsMax][4], spansS[kLampsMax][4];
-    static bool spannedG[kLampsMax], spannedS[kLampsMax], spanned[kLampsMax];
+    static int  spans[kLampsMax][4];
+    static bool spanned[kLampsMax];
     for (Layer* L : { &glowL, &surfL })
     {
         for (int t = 0; t < kTilesX * kTilesY; ++t)
@@ -676,23 +637,17 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     int glowing = 0, shining = 0, overflow = 0;
     for (int i = 0; i < found; ++i)
     {
-        // Each pass spans its own reach: a spell light's glow uses its tighter halo reach, its light on
-        // surfaces the full reach (which the surface pass draws over the whole screen at night anyway).
-        spannedG[i] = glows[i] && TileSpan(camVP, lights[i].pos, glowReach[i], spansG[i]);
-        spannedS[i] = shines[i] && TileSpan(camVP, lights[i].pos, lights[i].reach, spansS[i]);
-        spanned[i] = spannedG[i] || spannedS[i];
+        spanned[i] = (glows[i] || shines[i]) && TileSpan(camVP, lights[i].pos, lights[i].reach, spans[i]);
         if (!spanned[i])
             continue;
         glowing += glows[i] ? 1 : 0;
         shining += shines[i] ? 1 : 0;
-        if (spannedG[i])
-            for (int ty = spansG[i][2] / 2; ty <= spansG[i][3] / 2; ++ty)
-                for (int tx = spansG[i][0] / 2; tx <= spansG[i][1] / 2; ++tx)
-                    ++glowL.want[ty * kTilesX + tx];
-        if (spannedS[i])
-            for (int ty = spansS[i][2] / 2; ty <= spansS[i][3] / 2; ++ty)
-                for (int tx = spansS[i][0] / 2; tx <= spansS[i][1] / 2; ++tx)
-                    ++surfL.want[ty * kTilesX + tx];
+        for (int ty = spans[i][2] / 2; ty <= spans[i][3] / 2; ++ty)
+            for (int tx = spans[i][0] / 2; tx <= spans[i][1] / 2; ++tx)
+            {
+                if (glows[i])  ++glowL.want[ty * kTilesX + tx];
+                if (shines[i]) ++surfL.want[ty * kTilesX + tx];
+            }
     }
     int splitCount = 0;
     for (Layer* L : { &glowL, &surfL })
@@ -709,7 +664,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     {
         if (!spanned[i])
             continue;
-        auto each = [&](Layer& L, const int* sp, auto&& fn) {
+        const int* sp = spans[i];
+        auto each = [&](Layer& L, auto&& fn) {
             for (int ty = sp[2] / 2; ty <= sp[3] / 2; ++ty)
                 for (int tx = sp[0] / 2; tx <= sp[1] / 2; ++tx)
                 {
@@ -727,15 +683,15 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
                 }
             return true;
         };
-        auto place = [&](Layer& L, const int* sp) {
-            if (!each(L, sp, [&](TileList& tl) { return tl.count < perTile; }))
+        auto place = [&](Layer& L) {
+            if (!each(L, [&](TileList& tl) { return tl.count < perTile; }))
                 return false;
-            each(L, sp, [&](TileList& tl) { tl.index[tl.count++] = i; return true; });
+            each(L, [&](TileList& tl) { tl.index[tl.count++] = i; return true; });
             return true;
         };
-        if (spannedG[i] && !place(glowL, spansG[i]))
+        if (glows[i] && !place(glowL))
             ++overflow;
-        if (spannedS[i] && !place(surfL, spansS[i]))
+        if (shines[i] && !place(surfL))
             ++overflow;
     }
     int fullest = 0;
@@ -767,12 +723,12 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             lastSpellLog = nowSpell;
             Log("lampglow: spell lights: %d held, %d spanned; of %d lights: %d glow, %d surface; darkness %d; first at "
                 "(%.1f %.1f %.1f) dist %.1f reach %.1f vis %.2f glowCol (%.3f %.3f %.3f) surfCol (%.3f %.3f %.3f) "
-                "glow spans %d %d %d %d; overflow %d fullest %d", spell, spellSpanned, found, glowing, shining,
+                "spans %d %d %d %d; overflow %d fullest %d", spell, spellSpanned, found, glowing, shining,
                 dark ? 1 : 0, lights[firstSpell].pos[0], lights[firstSpell].pos[1], lights[firstSpell].pos[2],
                 lights[firstSpell].dist, lights[firstSpell].reach, vis[firstSpell], col[firstSpell * 4],
                 col[firstSpell * 4 + 1], col[firstSpell * 4 + 2], scol[firstSpell * 4], scol[firstSpell * 4 + 1],
-                scol[firstSpell * 4 + 2], spansG[firstSpell][0], spansG[firstSpell][1], spansG[firstSpell][2],
-                spansG[firstSpell][3], overflow, fullest);
+                scol[firstSpell * 4 + 2], spans[firstSpell][0], spans[firstSpell][1], spans[firstSpell][2],
+                spans[firstSpell][3], overflow, fullest);
         }
     }
 
@@ -868,14 +824,14 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     // One tile: its lights' constants, the shader for that many, and its quad. A slot of the shader past the
     // tile's lights gets a reach too short to pass the shader's test.
     auto drawTile = [&](int tx, int ty, int nx, int ny, const TileList& list, IDirect3DPixelShader9* const* shaders,
-                        const float* positions, const float* colours) {
+                        const float* colours) {
         const int v = Variant(list.count), slots = kVariantLights[v];
         float tp[kTileLights * 4], tc[kTileLights * 4];
         for (int s = 0; s < slots; ++s)
         {
             if (s < list.count)
             {
-                memcpy(&tp[s * 4], &positions[list.index[s] * 4], 16);
+                memcpy(&tp[s * 4], &pos[list.index[s] * 4], 16);
                 memcpy(&tc[s * 4], &colours[list.index[s] * 4], 16);
             }
             else
@@ -902,8 +858,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
     };
     // Each tile of a layer with a light, or a split tile's four quarters; with all, every one of them.
-    auto drawLayer = [&](const Layer& L, bool all, IDirect3DPixelShader9* const* shaders, const float* positions,
-                         const float* colours) {
+    auto drawLayer = [&](const Layer& L, bool all, IDirect3DPixelShader9* const* shaders, const float* colours) {
         for (int ty = 0; ty < kTilesY; ++ty)
             for (int tx = 0; tx < kTilesX; ++tx)
             {
@@ -911,21 +866,19 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
                 if (!L.split[t])
                 {
                     if (L.tiles[t].count || all)
-                        drawTile(tx, ty, kTilesX, kTilesY, L.tiles[t], shaders, positions, colours);
+                        drawTile(tx, ty, kTilesX, kTilesY, L.tiles[t], shaders, colours);
                     continue;
                 }
                 for (int fy = ty * 2; fy <= ty * 2 + 1; ++fy)
                     for (int fx = tx * 2; fx <= tx * 2 + 1; ++fx)
                         if (L.fine[fy * kFineX + fx].count || all)
-                            drawTile(fx, fy, kFineX, kFineY, L.fine[fy * kFineX + fx], shaders, positions, colours);
+                            drawTile(fx, fy, kFineX, kFineY, L.fine[fy * kFineX + fx], shaders, colours);
             }
     };
     // The glow, over each tile with a light; in a debug view over every tile, black where there is none.
     auto drawGlow = [&]() {
         d->SetPixelShaderConstantF(dev, 4, pc + 16, 2);
-        const float dk4[4] = { darkWorld[0], darkWorld[1], darkWorld[2], 0.0f };
-        d->SetPixelShaderConstantF(dev, 6, dk4, 1);
-        drawLayer(glowL, l.debug != 0, g_ps, posGlow, col);
+        drawLayer(glowL, l.debug != 0, g_ps, col);
     };
 
     // The surfaces first, as scene x (darkness + light); then the glow in the air, added. debug 1 shows the
@@ -941,7 +894,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, l.debug ? FALSE : TRUE);
         d->SetRenderState(dev, D3DRS_SRCBLEND,         D3DBLEND_DESTCOLOR);
         d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_SRCALPHA);
-        drawLayer(surfL, dark || l.debug, g_psSurf, pos, scol);
+        drawLayer(surfL, dark || l.debug, g_psSurf, scol);
         g_nightDarkDrawn = dark;
     }
     if (l.debug != 3 && (glowing || l.debug))

@@ -43,7 +43,10 @@ COMFYATMOSPHERE_TORCH_LIGHT    = "火把光照";
 COMFYATMOSPHERE_INDOOR_LAMPS   = "室内灯光";
 COMFYATMOSPHERE_LAMPS_DAY      = "白天灯光";
 COMFYATMOSPHERE_SPELL_LIGHT    = "技能光照";
-COMFYATMOSPHERE_SPELL_LIGHT_STRENGTH = "技能光照强度";
+COMFYATMOSPHERE_SPELL_LIGHT_GLOW = "技能光照强度";
+COMFYATMOSPHERE_SPELL_LIGHT_SURFACE = "技能光照地面亮度";
+COMFYATMOSPHERE_SPELL_LIGHT_REACH = "技能光照距离";
+COMFYATMOSPHERE_SPELL_LIGHT_DAY = "技能光照白天阈值";
 COMFYATMOSPHERE_SUN_SHADOWS    = "太阳阴影";
 COMFYATMOSPHERE_SUN_SHADOW_STRENGTH = "太阳阴影强度";
 COMFYATMOSPHERE_SHADOWS_NIGHT  = "夜间阴影";
@@ -543,14 +546,53 @@ local ENTRIES = {
 		cvar = "comfySpellLight",
 	},
 	{
-		-- The one strength dial: scales the glow in the air and the light on the surfaces together. Only
-		-- usable while "技能光照" is ticked.
-		name = "COMFYATMOSPHERE_SPELL_LIGHT_STRENGTH",
-		desc = "技能光晕与照亮的强度。只在勾选“技能光照”后可以调整。",
+		-- Spell lights (spelllight.cpp; the controls of the 2026-12-23 "eee" build): [spellabove] lightGlow as
+		-- a percentage, the brightness of the glow in the air around the orb. Only usable while "技能光照"
+		-- is ticked.
+		name = "COMFYATMOSPHERE_SPELL_LIGHT_GLOW",
+		desc = "技能光晕在空中的亮度（百分比）。只在勾选“技能光照”后可以调整。",
 		type = "slider",
-		cvar = "comfySpellLightStrength",
+		cvar = "comfySpellLightGlow",
 		dependency = { "comfySpellLight", "1" },
 		minval = 0,
+		maxval = 100,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		-- [spellabove] lightSurface as a percentage: the brightness of the light on the ground, walls and
+		-- models near the orb.
+		name = "COMFYATMOSPHERE_SPELL_LIGHT_SURFACE",
+		desc = "技能光照亮周围地面、墙壁和模型的亮度（百分比）。只在勾选“技能光照”后可以调整。",
+		type = "slider",
+		cvar = "comfySpellLightSurface",
+		dependency = { "comfySpellLight", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		-- [spellabove] lightReach in yards: how far a spell's light reaches (0 = each spell's own).
+		name = "COMFYATMOSPHERE_SPELL_LIGHT_REACH",
+		desc = "技能光照能照到的距离（码）。0 表示使用每个技能自带的距离。",
+		type = "slider",
+		cvar = "comfySpellLightReach",
+		dependency = { "comfySpellLight", "1" },
+		minval = 0,
+		maxval = 30,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		-- [spellabove] lightDayFull as a percentage of [lamps] day ("Lamps by Day"): the daytime lamp level
+		-- at which a spell's light is at full strength; below it the light dims and shrinks by day.
+		name = "COMFYATMOSPHERE_SPELL_LIGHT_DAY",
+		desc = "白天技能光照的阈值（占“白天灯光”的百分比）：白天灯光低于它时技能光照随白天变暗变小，高于它保持全亮。",
+		type = "slider",
+		cvar = "comfySpellLightDayFull",
+		dependency = { "comfySpellLight", "1" },
+		minval = 1,
 		maxval = 100,
 		step = 1,
 		numberLabels = 1,
@@ -2361,7 +2403,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "灯光", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLanternLight", "comfyTorchLight",
-	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightStrength", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach", "comfySpellLightDayFull", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "阴影", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",

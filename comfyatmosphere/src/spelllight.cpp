@@ -1,4 +1,15 @@
 // spelllight: a glowing point light at a spell's orb. See spelllight.h.
+//
+// Baseline (2026-12-23, the owner's "eee" build): v17's spelllight with the comfySpellLight* controls
+// (cvars.cpp). On top of it, 2026-12-30 (技能 3D 光照), named skills:
+//   Shadow Bolt  the casting hand (Shadow_Precast_*_Hand: shockwave10 4-vertex quads drawn with a vertex
+//                shader out of a 145-vertex buffer, and fire1a2 particles) and the flying bolt
+//                (DeathCoil_Missile, 98 vertices) in 主色 #944DFF with a 核心高光 #D4B8FF light at the
+//                same place;
+//   Drain Life   the channeled beam (LifeDrain_Missile, 26 vertices; or a fixed-function ribbon) as lights
+//                sampled along the segment between its two farthest vertices, in 主色 #5CFF6E.
+// Every other spell keeps the v17 behaviour: the six families (wrath, fireball, frostbolt, arcane,
+// shadow, lightning bolt) by geometry fingerprint, texture and vertex count.
 
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -12,114 +23,70 @@
 #include "config.h"
 #include "lampglow.h"
 #include "lamps.h"
-#include "spellabove.h"
-#include "spellgeo.h"
 #include "spelllight.h"
 #include "spelltex.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <initializer_list>
 
 namespace
 {
-    // The spell schools: the light's hue (max channel 1) and its name for the log. The first eight follow
-    // the palette the Wrath pilot was tuned with (v18: wrath green, fireball orange, frostbolt ice blue,
-    // arcane violet, shadow deep violet, lightning blue-white); the rest cover the skills v18 had no
-    // light for: holy gold, moon pale blue, water teal, poison yellow-green, physical (melee) red.
-    enum School
-    {
-        kHoly, kFire, kFrost, kLightning, kArcane, kShadow, kNature, kMoon, kWater, kPoison, kPhysical,
-        kSchoolCount
-    };
-    struct SchoolDef
+    // One light per spell family: colour (hue, max channel 1), glow in the air and light on the surfaces
+    // near it (a lamp's are colour x gain x density x share and colour x sgain x share), reach in yards.
+    // Colour is the bright-texel hue of the spell's orb textures (texture.MPQ BLPs, the same hue as the
+    // col column of spelltex.cpp); gains and reach follow the Wrath pilot the owner tuned.
+    // coreCol / core: 核心高光, a second, tighter light at the same place, paler than the 主色 so the halo's
+    // centre is brighter (named skills only; 2026-12-30).
+    struct LightDef
     {
         float colour[3];
+        float glow;
+        float surface;
+        float reach;
         const char* name;
-    };
-    const SchoolDef kSchools[kSchoolCount] = {
-        { { 1.00f, 0.86f, 0.52f }, "holy" },
-        { { 1.00f, 0.42f, 0.10f }, "fire" },
-        { { 0.45f, 0.72f, 1.00f }, "frost" },
-        { { 0.55f, 0.82f, 1.00f }, "lightning" },
-        { { 0.74f, 0.42f, 1.00f }, "arcane" },
-        { { 0.58f, 0.34f, 1.00f }, "shadow" },
-        { { 0.60f, 1.00f, 0.42f }, "nature" },
-        { { 0.68f, 0.84f, 1.00f }, "moon" },
-        { { 0.36f, 0.85f, 0.88f }, "water" },
-        { { 0.62f, 1.00f, 0.22f }, "poison" },
-        { { 1.00f, 0.38f, 0.30f }, "physical" },
+        float coreCol[3];
+        bool  core;
     };
 
-    // At [spellabove] lightStrength 100 and full night: the glow in the air, the light on the surfaces near
-    // the orb (a lamp's at its defaults are 3.0 and 7.0), and the reach in yards. The strength dial scales
-    // the first two together; the night weight scales all three.
-    constexpr float kGlowBase = 0.16f;
-    constexpr float kSurfaceBase = 3.60f;
-    constexpr float kReachBase = 10.0f;
-    constexpr float kReachMin = 0.25f;
-    constexpr float kReachMax = 60.0f;
+    enum { kDefWrath = 0, kDefFire, kDefFrost, kDefArcane, kDefShadow, kDefLightning, kDefDrain, kDefCount };
+
+    const LightDef kDefs[kDefCount] = {
+        // Wrath: lightningball_green (Druid, spell 5176.., precast hand + missile, both 116 vertices).
+        { { 0.60f, 1.00f, 0.42f }, 0.16f, 3.60f, 24.0f, "wrath", { 0.60f, 1.00f, 0.42f }, false },
+        // Fireball / Pyroblast / Soul Fire: molten rock and red ribbon of the fire missiles.
+        { { 1.00f, 0.45f, 0.12f }, 0.16f, 3.60f, 24.0f, "fireball", { 1.00f, 0.45f, 0.12f }, false },
+        // Frostbolt: ice3b_b of the missile, snowflake3 of the casting hands.
+        { { 0.45f, 0.72f, 1.00f }, 0.16f, 3.60f, 24.0f, "frostbolt", { 0.45f, 0.72f, 1.00f }, false },
+        // Arcane Missiles: purple_glow of the missiles, cyan_glow3 of the hands (the owner asked for the
+        // missiles' purple on the hands too).
+        { { 0.75f, 0.42f, 1.00f }, 0.16f, 3.60f, 24.0f, "arcane", { 0.75f, 0.42f, 1.00f }, false },
+        // Shadow Bolt / Death Coil: 主色 #944DFF (148, 77, 255) 深紫（幽紫）, 核心高光 #D4B8FF (212, 184, 255)
+        // 淡紫（浅紫罗兰）. The bolt (DeathCoil_Missile, 98 vertices) and the casting hand (fire1a2
+        // particles; shockwave10 4-vertex quads) both use it.
+        { { 0.580f, 0.302f, 1.000f }, 0.16f, 3.60f, 24.0f, "shadow bolt", { 0.831f, 0.722f, 1.000f }, true },
+        // Lightning Bolt: lightningball of the missile and both hands.
+        { { 0.55f, 0.80f, 1.00f }, 0.16f, 3.60f, 24.0f, "lightning bolt", { 0.55f, 0.80f, 1.00f }, false },
+        // Drain Life: 主色 #5CFF6E (92, 255, 110) 亮绿（荧光绿）, 核心高光 #D4FFD8 (212, 255, 216)
+        // 淡绿（浅薄荷绿）. Channeled beam: sampled along its length (no core light: the samples overlap).
+        { { 0.361f, 1.000f, 0.431f }, 0.16f, 3.60f, 24.0f, "drain life", { 0.831f, 1.000f, 0.847f }, false },
+    };
 
     // ---------------------------------------------------------------------------------------------------
-    // Named skills (2026-12-30, 技能 3D 光照). A skill listed here gets its own palette colour: 主色 for the
-    // light and its halo, 核心高光 for a second, tighter light at the same place (so the halo's centre is
-    // brighter and paler than its rim). Drain Life is a channeled beam: instead of one light at the
-    // model's origin its lights are sampled along the segment between the draw's two farthest vertices.
-    // Only these skills are listed; every other spell keeps its school colour and single orb.
-    enum SkillId { kSkillNone = -1, kSkillShadowBolt = 0, kSkillDrainLife = 1 };
-    // 主色 / 核心高光 as linear 0..1 (max channel 1), from the scheme's hex values:
-    //   Shadow Bolt  #944DFF (148, 77, 255)  /  #D4B8FF (212, 184, 255)
-    //   Drain Life   #5CFF6E ( 92, 255, 110) /  #D4FFD8 (212, 255, 216)
-    const float kShadowBoltCol[3]  = { 0.580f, 0.302f, 1.000f };
-    const float kShadowBoltCore[3] = { 0.831f, 0.722f, 1.000f };
-    const float kDrainLifeCol[3]   = { 0.361f, 1.000f, 0.431f };
-    const float kDrainLifeCore[3]  = { 0.831f, 1.000f, 0.847f };
-
+    // Named skills (2026-12-30, 技能 3D 光照): only Shadow Bolt and Drain Life are listed; every other
+    // draw goes through v17's tables below exactly as before.
     // Client resources (spelltex.cpp indices; see the DBC/M2 survey in 技能3D光照方案.md):
-    //   Shadow Bolt hand   Shadow_Precast_Low_Hand.mdx: a particle-only model (0 vertices) whose glow the
-    //                      client draws with a VERTEX SHADER: 4-vertex quads of shockwave10 (spelltex 332) out
-    //                      of a 145-vertex shared buffer (the owner's log: "tex shockwave10 (332), verts 145
-    //                      (draw 4)"). The same model's fire1a2 (182) emitter can come fixed-function.
-    //   Shadow Bolt missile DeathCoil_Missile.mdx (SpellVisual 64 missile model 151): 98 vertices, textures
-    //                      skull 95, purple_glow 203, purple_glow2 352, blue_glow2 200, gradient64ba 48;
-    //   Drain Life beam    LifeDrain_Missile.mdx (the client's channel beam): 26 vertices, textures
-    //                      clouds8x8 363, acidsplash1 190, ribbonne1 228 (stretched along bone 0).
-    constexpr int kShadowHandTex = 182;
-    constexpr int kShadowHandModelTex = 332;   // shockwave10
-    constexpr int kDrainBeamTex[3] = { 190, 228, 363 };
-
-    struct SkillMatch
-    {
-        signed char skill;   // kSkillNone: not a named skill
-        bool        beam;    // Drain Life: lights along the segment, not one orb at the origin
-        bool        hand;    // Shadow Bolt casting hand: its own matrix origin is unreliable, see Gather
-        bool        core;    // add the 核心高光 light
-        float       col[3];
-        float       coreCol[3];
-    };
-
-    SkillMatch NoSkill()
-    {
-        SkillMatch m = { kSkillNone, false, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
-        return m;
-    }
-
-    SkillMatch MakeSkill(SkillId id, bool beam, bool hand, const float col[3], const float core[3], bool hasCore)
-    {
-        SkillMatch m = NoSkill();
-        m.skill = static_cast<signed char>(id);
-        m.beam = beam;
-        m.hand = hand;
-        m.core = hasCore;
-        for (int j = 0; j < 3; ++j)
-        {
-            m.col[j] = col[j];
-            m.coreCol[j] = core[j];
-        }
-        return m;
-    }
+    //   Shadow Bolt hand    Shadow_Precast_*_Hand: a particle-only model whose glow the client draws with a
+    //                       VERTEX SHADER: 4-vertex quads of shockwave10 (332) out of a 145-vertex buffer
+    //                       (the owner's log: "tex shockwave10 (332), verts 145 (draw 4)"). Its fire1a2
+    //                       (182) emitter is drawn fixed-function and lights the hand through v17's
+    //                       particle table already.
+    //   Shadow Bolt missile DeathCoil_Missile.mdx (98 vertices): purple_glow2 352, skull 95, gradient64ba
+    //                       48, purple_glow 203, blue_glow2 200 (the owner's log: 98 vertices, draws 12/82/4).
+    //   Drain Life beam     LifeDrain_Missile.mdx (26 vertices): ribbonne1 228, acidsplash1 190, clouds8x8 363.
+    constexpr int kShadowHandModelTex = 332;     // shockwave10
+    constexpr int kDrainBeamTex[3] = { 190, 228, 363 };   // acidsplash1, ribbonne1, clouds8x8
+    constexpr int kShadowMissileTex[5] = { 48, 95, 200, 203, 352 };
 
     bool IsDrainBeamTex(int ti)
     {
@@ -128,34 +95,8 @@ namespace
 
     bool IsShadowMissileTex(int ti)
     {
-        return ti == 48 || ti == 95 || ti == 200 || ti == 203 || ti == 352;
-    }
-
-    // A model draw (vertex shader) named by its first texture and vertex count. A named skill wins over the
-    // school table: the hand's shockwave10 / 4-vertex draw was hitting the table's generic "-2, impact" entry
-    // (the texture's hue pulled toward gold, and the light snapped to a far impact point) — the owner's
-    // "hand does not glow, the light is pale yellow".
-    SkillMatch SkillOfModel(int ti, unsigned verts, unsigned drawVerts)
-    {
-        if (ti < 0)
-            return NoSkill();
-        if (IsDrainBeamTex(ti) && (verts == 26 || drawVerts == 26))
-            return MakeSkill(kSkillDrainLife, true, false, kDrainLifeCol, kDrainLifeCore, false);
-        if (IsShadowMissileTex(ti) && (verts == 98 || drawVerts == 98))
-            return MakeSkill(kSkillShadowBolt, false, false, kShadowBoltCol, kShadowBoltCore, true);
-        if (ti == kShadowHandModelTex && (drawVerts == 4 || verts == 145 || verts == 4))
-            return MakeSkill(kSkillShadowBolt, false, true, kShadowBoltCol, kShadowBoltCore, true);
-        if (ti == kShadowHandTex && drawVerts <= 32 && verts <= 64)
-            return MakeSkill(kSkillShadowBolt, false, true, kShadowBoltCol, kShadowBoltCore, true);
-        return NoSkill();
-    }
-
-    // A fixed-function particle draw: the Shadow Bolt casting hand (fire1a2).
-    SkillMatch SkillOfParticle(int ti)
-    {
-        if (ti == kShadowHandTex)
-            return MakeSkill(kSkillShadowBolt, false, false, kShadowBoltCol, kShadowBoltCore, true);
-        return NoSkill();
+        return ti == kShadowMissileTex[0] || ti == kShadowMissileTex[1] || ti == kShadowMissileTex[2] ||
+               ti == kShadowMissileTex[3] || ti == kShadowMissileTex[4];
     }
 
     // Beams seen this frame (Drain Life), resolved in SpellLightGather into lights along the segment.
@@ -165,620 +106,183 @@ namespace
     constexpr float kBeamMinLen = 1.5f;   // yards: a shorter segment is not a beam
     struct BeamSight
     {
-        bool  clip;        // true: endpoints in clip space (a model); false: view space (a ribbon)
+        bool  clip;        // true: endpoints in clip space (a model); false: view space or world (a ribbon)
+        bool  viewSpace;   // ribbon only: endpoints are in view space (identity world matrix)
+        int   def;
         float a[4], b[4];
-        float col[3];
     };
     BeamSight g_beams[kBeamMax];
     int   g_nBeam = 0;
     int   g_beamLogs = 0;
 
-    // A mesh draw named by its spell texture (index in spelltex.cpp) and its vertex count. Generated by
-    // mpq/gen_spelllight_table.py from every M2 under spells\ (797 models): the school of the models that
-    // use that texture with that vertex count. -1: only persistent unit effects (states, auras, armour,
-    // blessings, seals, aspects, totems) or held items use it, so no light; -2: several schools share it
-    // (a generic glow texture), so the texture's own hue is used instead of guessing a school.
-    //
-    // Why not the geometry fingerprints of spellgeo.cpp alone: on the live client the vertex buffers a
-    // spell is drawn from are not the MPQ vertex arrays, so GeoOfVB / SpellGeoFind rarely matched, and the
-    // old fallback (vertex count alone: 8/27/54/81 -> arcane, 98 -> shadow, ...) lit unrelated models in
-    // the violet of arcane and shadow spells. The texture and the count are what the client does draw.
-    struct TexModel
+    // A mesh draw (track B, vertex shader): the spell texture and the model's vertex count together name
+    // the model. Textures are shared widely (moltenrock 9 models, blue_glow2 26, purple_glow 11), so the
+    // count matters. The client loads patch-P's models where it has them (its Fireball_Missile_Low,
+    // PyroBlast_Missile and Lightning_PreCast_Low_Hand have fewer vertices than model.MPQ's), so the keys
+    // carry the counts the client actually draws: moltenrock 43 (patch-P fire missiles, model.MPQ's are
+    // 51), lightningball 108 (patch-P precast hand; model.MPQ's is 116), shockwave10 16 (the mesh quads of
+    // Ice_Precast_Low_Hand / Ice_Cast_Low_Hand; their snowflake3, snowflake and genericglow5 are only
+    // particle emitters, drawn without a vertex shader). purple_glow at 27/54/81/108 is Arcane_Missile_
+    // Lvl1..4 but not the hunter arrows (purple_glow at 7).
+    struct ModelKey
     {
-        unsigned short tex;
-        unsigned short verts;
-        signed char    school;
-        unsigned char  impact;   // 1: only hit/impact effects use this pair (the light snaps to the target)
+        unsigned long long tex;   // spelltex.cpp top-mip hash
+        unsigned verts;           // the model's vertex count
+        int def;
     };
-    const TexModel kTexModels[] = {
-        {    0, 166,  5, 1 }, {    1, 577,  9, 0 }, {    2,  16, -1, 0 }, {    2,  20,  4, 1 }, {    2,  56,  4, 1 },
-        {    3, 104,  4, 0 }, {    4, 489, 10, 1 }, {    4, 507,  2, 0 }, {    4, 849,  2, 0 }, {    4, 854, -1, 0 },
-        {    5,  36,  3, 1 }, {    5,  48,  1, 1 }, {    5,  60,  0, 0 }, {    5,  64, -2, 0 }, {    5,  68,  0, 0 },
-        {    5,  72,  4, 1 }, {    5,  88,  0, 0 }, {    5,  92,  1, 1 }, {    5, 112,  3, 0 }, {    5, 116, -2, 1 },
-        {    5, 120, -1, 0 }, {    5, 152, -1, 0 }, {    5, 184, -1, 0 }, {    5, 208,  6, 1 }, {    5, 212,  3, 1 },
-        {    5, 220, -1, 0 }, {    5, 679, -1, 0 }, {    6,  43,  1, 0 }, {    6,  59,  1, 0 }, {    6,  88,  5, 0 },
-        {    7, 212,  3, 1 }, {    8,  24, 10, 0 }, {    9,   4, -2, 0 }, {    9,   7,  4, 0 }, {    9,   8, -2, 0 },
-        {    9,  12,  9, 0 }, {    9,  14, -2, 0 }, {    9,  15,  5, 1 }, {    9,  16,  2, 0 }, {    9,  28,  4, 0 },
-        {    9,  30,  7, 1 }, {    9,  31,  6, 0 }, {    9,  44,  4, 0 }, {    9,  48, -2, 0 }, {    9,  51, -1, 0 },
-        {    9,  59,  1, 0 }, {    9,  60,  6, 1 }, {    9,  62, -1, 0 }, {    9,  63,  1, 1 }, {    9,  75,  4, 0 },
-        {    9,  88,  5, 0 }, {    9,  90, -1, 0 }, {    9, 118,  1, 1 }, {    9, 136, -1, 0 }, {    9, 152, -1, 0 },
-        {    9, 164, -2, 0 }, {    9, 172,  4, 0 }, {    9, 186, -1, 0 }, {    9, 198,  5, 0 }, {    9, 220, -1, 0 },
-        {    9, 234, -1, 0 }, {    9, 256,  5, 0 }, {    9, 258, -1, 0 }, {    9, 316, -1, 0 }, {    9, 328, -1, 0 },
-        {    9, 349, -1, 0 }, {    9, 399,  0, 1 }, {    9, 446, -1, 0 }, {    9, 448, 10, 1 }, {    9, 810, -1, 0 },
-        {   10,   4,  6, 1 }, {   10,  28,  0, 1 }, {   10,  64, -2, 0 }, {   10,  72,  4, 1 }, {   10,  92,  1, 1 },
-        {   10, 152, -1, 0 }, {   10, 184, -1, 0 }, {   10, 220, -1, 0 }, {   11, 173, 10, 0 }, {   12, 173, 10, 0 },
-        {   13,  12,  2, 0 }, {   13,  16, -2, 1 }, {   13,  52, -2, 0 }, {   13,  96,  0, 0 }, {   13, 104,  4, 0 },
-        {   14,  84,  2, 1 }, {   15,  28, 10, 0 }, {   16, 434,  7, 1 }, {   17,  45, 10, 0 }, {   17,  93, 10, 0 },
-        {   18,  20,  3, 0 }, {   18, 108,  3, 0 }, {   18, 112,  3, 0 }, {   18, 116,  3, 0 }, {   18, 250,  0, 0 },
-        {   19,   4,  8, 0 }, {   20, 151,  8, 0 }, {   21, 434,  7, 1 }, {   21, 468,  5, 0 }, {   22,   4, -2, 1 },
-        {   22,  12, -2, 1 }, {   22,  20,  1, 1 }, {   22,  50, 10, 1 }, {   22,  84,  0, 1 }, {   22,  88,  0, 0 },
-        {   22,  92,  1, 1 }, {   22, 166,  5, 1 }, {   22, 172,  4, 0 }, {   22, 184, -1, 0 }, {   22, 220, -1, 0 },
-        {   22, 316, -1, 0 }, {   22, 328, -1, 0 }, {   22, 446, -1, 0 }, {   23,  28,  0, 1 }, {   23,  48,  1, 1 },
-        {   23,  60,  0, 0 }, {   23,  64, -2, 0 }, {   23,  68,  0, 0 }, {   23,  72,  4, 1 }, {   23,  92,  1, 1 },
-        {   23, 152, -1, 0 }, {   23, 184, -1, 0 }, {   23, 220, -1, 0 }, {   24,   4, 10, 1 }, {   24, 649, -1, 0 },
-        {   25, 102,  6, 0 }, {   25, 107,  6, 1 }, {   25, 128,  6, 0 }, {   25, 717,  6, 0 }, {   25, 1046,  6, 0 },
-        {   26,   8,  1, 0 }, {   26,  12, -2, 0 }, {   26, 104,  2, 1 }, {   26, 198,  5, 0 }, {   26, 501,  4, 0 },
-        {   27,  20,  3, 0 }, {   27, 108,  3, 0 }, {   27, 112,  3, 0 }, {   27, 116,  3, 0 }, {   27, 178,  3, 0 },
-        {   27, 250,  0, 0 }, {   28,  51,  6, 0 }, {   28,  63,  4, 0 }, {   29,  12, 10, 0 }, {   30,   4, 10, 0 },
-        {   30,  24, -1, 0 }, {   31,   8,  0, 1 }, {   32,  53,  0, 0 }, {   32, 104,  2, 1 }, {   32, 399,  0, 1 },
-        {   33,  68,  0, 0 }, {   33, 349, -1, 0 }, {   34, 116,  6, 0 }, {   34, 128,  6, 1 }, {   34, 679, -1, 0 },
-        {   35,  48,  1, 1 }, {   36,  27, -2, 0 }, {   36,  43,  1, 0 }, {   36,  51,  1, 0 }, {   36,  54, -2, 0 },
-        {   36,  59,  1, 0 }, {   36,  63,  1, 1 }, {   36,  81,  4, 0 }, {   36, 102,  1, 0 }, {   36, 108,  4, 0 },
-        {   36, 153,  1, 0 }, {   37,  28, 10, 0 }, {   37,  75,  7, 0 }, {   38,   4, 10, 1 }, {   39,  16,  4, 0 },
-        {   39,  48, -1, 0 }, {   39,  80, -1, 0 }, {   40, 489, 10, 1 }, {   40, 5658, 10, 0 }, {   41,   4,  2, 1 },
-        {   41,   8,  2, 0 }, {   41,  20,  2, 0 }, {   42,  48,  5, 1 }, {   43,   8,  8, 1 }, {   43,  97, -1, 0 },
-        {   43, 295,  8, 1 }, {   44,  28,  4, 1 }, {   45,   4,  7, 0 }, {   45,   8,  4, 0 }, {   45,  53,  0, 0 },
-        {   45, 116,  6, 1 }, {   45, 489, 10, 1 }, {   46,   4, -2, 1 }, {   46,  12, -1, 0 }, {   46,  28,  0, 1 },
-        {   46,  32, -1, 0 }, {   46,  54, -1, 0 }, {   46, 336,  1, 1 }, {   46, 874, -1, 0 }, {   47,  75,  7, 0 },
-        {   47,  79,  6, 0 }, {   48,  48,  5, 1 }, {   48,  98,  5, 0 }, {   49,  24, 10, 0 }, {   50,   8,  6, 1 },
-        {   50,  79,  6, 0 }, {   51,  44,  6, 0 }, {   52,  80, -1, 0 }, {   52, 132, -1, 0 }, {   52, 166,  5, 1 },
-        {   52, 168, -1, 0 }, {   52, 184, -1, 0 }, {   52, 220, -1, 0 }, {   52, 828, -1, 0 }, {   53,  12,  1, 0 },
-        {   54,  12,  1, 0 }, {   54,  54, -1, 0 }, {   55,   4,  5, 0 }, {   56,  36,  3, 1 }, {   56,  48,  3, 1 },
-        {   57,  75,  7, 0 }, {   57, 434,  7, 1 }, {   58,  48,  4, 0 }, {   58,  96, -1, 0 }, {   58, 131, -1, 0 },
-        {   58, 154, -1, 0 }, {   58, 333, -1, 0 }, {   58, 487,  0, 1 }, {   58, 614, -1, 0 }, {   59,   8,  5, 1 },
-        {   60,  36, 10, 1 }, {   61,  28, 10, 0 }, {   62,   4,  0, 1 }, {   62, 468, 10, 1 }, {   63,   4,  4, 1 },
-        {   63,  12,  4, 1 }, {   64, 116,  6, 0 }, {   65,  12, 10, 0 }, {   66, 132, -1, 0 }, {   66, 454, -2, 1 },
-        {   66, 490,  1, 1 }, {   67,  52, -1, 0 }, {   67,  84, -1, 0 }, {   67, 196, -2, 0 }, {   68,  56,  6, 1 },
-        {   68, 100,  4, 0 }, {   68, 208,  6, 1 }, {   69,   4, 10, 1 }, {   70,   4,  1, 0 }, {   70,   8,  1, 0 },
-        {   70, 118,  1, 1 }, {   70, 454, -2, 1 }, {   71,  60,  0, 0 }, {   71,  68,  0, 0 }, {   71, 132, -1, 0 },
-        {   72,   8,  1, 0 }, {   72,  12,  1, 0 }, {   72,  16,  5, 0 }, {   72,  34, -2, 0 }, {   72, 489, 10, 1 },
-        {   72, 507,  2, 0 }, {   72, 849,  2, 0 }, {   72, 854, -1, 0 }, {   73,  12,  0, 0 }, {   73,  32,  4, 1 },
-        {   73,  50, 10, 1 }, {   73,  54, 10, 0 }, {   73,  56,  6, 1 }, {   73,  60,  0, 0 }, {   73,  68,  0, 0 },
-        {   73, 100,  4, 0 }, {   73, 116, -2, 1 }, {   74,  16, 10, 1 }, {   74, 286,  5, 0 }, {   75, 136, -1, 0 },
-        {   75, 183, -1, 0 }, {   76,  75,  7, 0 }, {   77,  36,  3, 1 }, {   77,  48,  3, 1 }, {   78, 1238, 10, 0 },
-        {   79, 172,  4, 0 }, {   80,   8,  8, 1 }, {   81,  26, 10, 0 }, {   81,  40, -1, 0 }, {   82,  12,  6, 1 },
-        {   83,   8, -2, 0 }, {   83, 184, -1, 0 }, {   84,  12,  7, 0 }, {   84,  30,  7, 1 }, {   84,  59,  1, 0 },
-        {   84,  63,  1, 1 }, {   84,  73,  2, 1 }, {   84,  75,  4, 0 }, {   85,   4, -2, 0 }, {   85,  13, -1, 0 },
-        {   85,  16,  5, 0 }, {   85,  36, 10, 1 }, {   85,  44, -1, 0 }, {   85,  48,  1, 1 }, {   85,  63,  1, 1 },
-        {   85,  64, -1, 0 }, {   85,  98, -1, 0 }, {   85, 253, -1, 0 }, {   85, 256,  5, 0 }, {   85, 310,  5, 0 },
-        {   85, 312,  5, 0 }, {   85, 359, -1, 0 }, {   85, 468, -1, 0 }, {   85, 490,  1, 1 }, {   85, 509, -1, 0 },
-        {   85, 528, -1, 0 }, {   86, 104, 10, 0 }, {   87,  27, -1, 0 }, {   87, 253, -1, 0 }, {   87, 256,  5, 0 },
-        {   87, 310,  5, 0 }, {   88, 560,  4, 0 }, {   89,  51, -1, 0 }, {   89,  84,  2, 1 }, {   89, 468,  5, 0 },
-        {   90,  16,  4, 0 }, {   90, 128,  6, 1 }, {   91, 173, 10, 0 }, {   92,   4,  4, 1 }, {   93,  43,  1, 0 },
-        {   94, 122,  4, 0 }, {   95,  82, -2, 0 }, {   95,  88,  5, 0 }, {   95,  98,  5, 0 }, {   95, 164, -2, 0 },
-        {   95, 166,  5, 1 }, {   95, 286,  5, 0 }, {   96,  12,  2, 0 }, {   96, 104,  2, 1 }, {   96, 501,  4, 0 },
-        {   97,   4, 10, 0 }, {   98,  36, 10, 1 }, {   98,  48,  1, 1 }, {   99,  98,  5, 0 }, {  100,  43,  1, 0 },
-        {  101,  16,  4, 0 }, {  101, 183,  4, 0 }, {  101, 207, -1, 0 }, {  101, 220, -1, 0 }, {  101, 724, -1, 0 },
-        {  102, 501,  4, 0 }, {  103,  16, -1, 0 }, {  103,  79,  6, 0 }, {  103,  90, -1, 0 }, {  103, 106, -1, 0 },
-        {  103, 207, -1, 0 }, {  103, 220, -1, 0 }, {  103, 328, -1, 0 }, {  104,   4,  7, 0 }, {  104,   8,  4, 0 },
-        {  104,  53,  0, 0 }, {  104, 116,  6, 1 }, {  104, 489, 10, 1 }, {  105, 183,  4, 0 }, {  106,   4,  2, 1 },
-        {  106,   8,  2, 0 }, {  106,  20,  2, 0 }, {  107,   4, 10, 0 }, {  107,   8, -2, 1 }, {  107,  16, -2, 0 },
-        {  107,  27,  1, 0 }, {  107,  34,  5, 0 }, {  107,  43,  1, 0 }, {  107,  51,  1, 0 }, {  107,  52, -1, 0 },
-        {  107,  54,  1, 0 }, {  107,  59,  1, 0 }, {  107,  63,  1, 1 }, {  107, 102,  1, 0 }, {  107, 104, 10, 0 },
-        {  107, 132, -1, 0 }, {  107, 138,  5, 0 }, {  107, 148, -1, 0 }, {  107, 153,  1, 0 }, {  107, 180, -1, 0 },
-        {  107, 280, 10, 0 }, {  107, 286,  5, 0 }, {  107, 336, -1, 0 }, {  107, 340, 10, 1 }, {  107, 399,  0, 1 },
-        {  107, 454, -2, 1 }, {  107, 490,  1, 1 }, {  107, 557,  5, 0 }, {  107, 724, -1, 0 }, {  107, 810, -1, 0 },
-        {  108,  84,  2, 1 }, {  109,   4,  0, 0 }, {  109,   8, -2, 0 }, {  109,  12,  0, 1 }, {  109,  30,  0, 0 },
-        {  109, 176,  0, 0 }, {  109, 179,  0, 0 }, {  109, 399,  0, 1 }, {  110,  16,  5, 0 }, {  110, 200,  4, 1 },
-        {  111, 336,  6, 1 }, {  112, 178,  3, 0 }, {  113, 186, -1, 0 }, {  113, 198,  5, 0 }, {  113, 535,  5, 1 },
-        {  114, 712, 10, 1 }, {  115,  84,  0, 1 }, {  115, 104,  2, 1 }, {  115, 118,  1, 1 }, {  115, 152, -1, 0 },
-        {  115, 166,  5, 1 }, {  115, 172,  4, 0 }, {  115, 184, -1, 0 }, {  115, 220, -1, 0 }, {  115, 258, -1, 0 },
-        {  115, 316, -1, 0 }, {  115, 328, -1, 0 }, {  115, 446, -1, 0 }, {  116,   4,  2, 1 }, {  116,   8,  2, 0 },
-        {  116,  12,  2, 0 }, {  116,  20,  2, 0 }, {  116,  64,  4, 0 }, {  117,   8,  2, 0 }, {  118,   4,  6, 1 },
-        {  118,  64,  9, 0 }, {  119,   8,  1, 0 }, {  120,   4,  9, 0 }, {  121,   4,  4, 1 }, {  121, 172,  4, 0 },
-        {  122,   4,  6, 1 }, {  122,   8,  6, 0 }, {  122, 336,  6, 1 }, {  123,   4,  0, 1 }, {  123,   8,  5, 0 },
-        {  123,  15,  5, 1 }, {  123,  30,  0, 0 }, {  123, 507,  2, 0 }, {  123, 557,  5, 0 }, {  123, 849,  2, 0 },
-        {  123, 854, -1, 0 }, {  123, 874, -1, 0 }, {  124,   4, -2, 1 }, {  124,   8,  2, 0 }, {  124,  12,  2, 0 },
-        {  124,  20,  2, 0 }, {  124,  36,  3, 1 }, {  124,  48,  3, 1 }, {  124,  64, -2, 0 }, {  124, 128,  3, 1 },
-        {  124, 208,  6, 1 }, {  125,   4, 10, 0 }, {  125, 448, 10, 1 }, {  126,   8,  1, 1 }, {  126,  44,  1, 1 },
-        {  126,  48,  1, 1 }, {  126,  63,  1, 1 }, {  126,  98, -1, 0 }, {  126, 490,  1, 1 }, {  127, 167, 10, 0 },
-        {  128,   4,  5, 0 }, {  128,  43,  1, 0 }, {  129,  36, 10, 1 }, {  129, 198,  5, 0 }, {  130,  56,  6, 1 },
-        {  130, 614, -1, 0 }, {  131,   4,  5, 0 }, {  132, 468, -1, 0 }, {  133, 468,  5, 0 }, {  134, 434,  7, 1 },
-        {  134, 468,  5, 0 }, {  135,   4,  0, 1 }, {  135, 399,  0, 1 }, {  136,   8,  5, 1 }, {  136,  98,  5, 0 },
-        {  137,   4,  1, 0 }, {  137,   7,  4, 0 }, {  137,  12,  9, 0 }, {  137,  16,  2, 0 }, {  137,  28,  4, 0 },
-        {  137,  51, -1, 0 }, {  137, 250,  0, 0 }, {  137, 434,  7, 1 }, {  138,   4,  4, 0 }, {  138,  48,  4, 0 },
-        {  138, 198,  5, 0 }, {  138, 434,  7, 1 }, {  139,  75,  7, 0 }, {  139,  79,  6, 0 }, {  140,  48,  1, 1 },
-        {  141, 915, 10, 0 }, {  142,  24, 10, 0 }, {  142,  28, 10, 0 }, {  143,  89, 10, 0 }, {  143, 151, 10, 0 },
-        {  143, 614, -1, 0 }, {  143, 854, -1, 0 }, {  144,   4,  9, 0 }, {  144,  93, 10, 0 }, {  145,  36,  3, 1 },
-        {  145,  48,  3, 1 }, {  146, 183,  4, 0 }, {  147,   4, -1, 0 }, {  147,  16, -1, 0 }, {  147,  20,  4, 1 },
-        {  147,  28,  5, 1 }, {  147,  44,  4, 0 }, {  147,  56,  4, 1 }, {  147, 102, -1, 0 }, {  147, 152, -1, 0 },
-        {  147, 172,  4, 0 }, {  147, 258, -1, 0 }, {  147, 316, -1, 0 }, {  147, 446, -1, 0 }, {  147, 557,  5, 0 },
-        {  148,   4,  4, 1 }, {  148,  12,  7, 1 }, {  149,  44, -1, 0 }, {  149,  96, 10, 1 }, {  149, 253, -1, 0 },
-        {  149, 359, -1, 0 }, {  150,  44,  7, 1 }, {  150, 207, -1, 0 }, {  150, 234, -1, 0 }, {  150, 336, -1, 0 },
-        {  151,  43,  1, 0 }, {  152,  84,  2, 1 }, {  153, 116, -2, 1 }, {  153, 136,  6, 0 }, {  153, 192, -1, 0 },
-        {  153, 256,  3, 1 }, {  153, 336, -2, 1 }, {  154,  12, 10, 1 }, {  155, 118,  1, 1 }, {  156,  20,  4, 1 },
-        {  156,  75,  7, 0 }, {  156,  79,  6, 0 }, {  157,   4,  5, 1 }, {  158,  29, -1, 0 }, {  159, 253, -1, 0 },
-        {  159, 256,  5, 0 }, {  159, 286,  5, 0 }, {  159, 310,  5, 0 }, {  160, 173, 10, 0 }, {  161,  54, 10, 0 },
-        {  162,  48,  4, 0 }, {  163, 394, 10, 1 }, {  164,   4,  2, 1 }, {  164,   8, -2, 0 }, {  164,  12, -2, 0 },
-        {  164,  26,  1, 0 }, {  164, 104,  2, 1 }, {  164, 220, -1, 0 }, {  164, 232,  6, 1 }, {  164, 489, 10, 1 },
-        {  164, 507,  2, 0 }, {  164, 614, -1, 0 }, {  164, 849,  2, 0 }, {  164, 854, -1, 0 }, {  165, 198,  5, 0 },
-        {  166,  34,  5, 0 }, {  166, 138,  5, 0 }, {  166, 220, -1, 0 }, {  167, 394, 10, 1 }, {  168,  60,  6, 1 },
-        {  169,  43,  1, 0 }, {  169, 434,  7, 1 }, {  169, 468,  5, 0 }, {  170,   8, -1, 0 }, {  170,  20, 10, 0 },
-        {  170,  24, 10, 0 }, {  170,  28, 10, 0 }, {  170, 468, 10, 1 }, {  171, 399,  0, 1 }, {  172,  36,  3, 1 },
-        {  172,  48,  3, 1 }, {  173,   4,  2, 1 }, {  173,   8,  2, 1 }, {  173,  16,  2, 0 }, {  173,  20,  2, 0 },
-        {  173,  29,  2, 0 }, {  173,  58,  2, 0 }, {  173,  87,  2, 0 }, {  173, 116,  2, 0 }, {  173, 359, -1, 0 },
-        {  174,  30,  7, 1 }, {  174,  73,  2, 1 }, {  175,   4, 10, 1 }, {  175,  12, 10, 1 }, {  176,   4,  6, 1 },
-        {  176,  12,  1, 0 }, {  176,  16,  5, 0 }, {  176,  34, 10, 0 }, {  176, 116,  6, 0 }, {  176, 724, -1, 0 },
-        {  176, 828, -1, 0 }, {  177, 108,  3, 0 }, {  177, 112,  3, 0 }, {  177, 116,  3, 0 }, {  177, 120,  3, 0 },
-        {  177, 128,  3, 1 }, {  177, 192, -1, 0 }, {  177, 212,  3, 1 }, {  177, 250,  0, 0 }, {  177, 256,  3, 1 },
-        {  177, 336, -2, 1 }, {  178,   8,  6, 0 }, {  179,   4,  5, 0 }, {  179,   8, -2, 1 }, {  179,  12, -2, 0 },
-        {  179,  21, -1, 0 }, {  179,  64, -2, 0 }, {  179, 104,  4, 0 }, {  179, 194,  2, 0 }, {  179, 256,  5, 0 },
-        {  179, 310,  5, 0 }, {  179, 312,  5, 0 }, {  179, 399,  0, 1 }, {  180,   8,  4, 0 }, {  180,  72,  4, 1 },
-        {  181,   4, 10, 1 }, {  183,  31,  6, 0 }, {  184,   4,  5, 1 }, {  184, 186, -1, 0 }, {  184, 535,  5, 1 },
-        {  185,   4,  0, 1 }, {  185,  12,  0, 0 }, {  185, 183, -1, 0 }, {  185, 399,  0, 1 }, {  186,  60,  0, 0 },
-        {  186,  64, -2, 0 }, {  186,  68,  0, 0 }, {  186,  72,  4, 1 }, {  186,  88,  0, 0 }, {  186,  92,  1, 1 },
-        {  186, 152, -1, 0 }, {  186, 184, -1, 0 }, {  186, 200,  4, 1 }, {  186, 220, -1, 0 }, {  187,  44,  7, 1 },
-        {  188,  73,  2, 1 }, {  188, 194,  2, 0 }, {  189,  24, -1, 0 }, {  190,  26,  5, 0 }, {  190,  34, 10, 0 },
-        {  191,   4,  1, 0 }, {  192,  56,  4, 1 }, {  192, 258, -1, 0 }, {  192, 316, -1, 0 }, {  192, 446, -1, 0 },
-        {  193,   4, -2, 0 }, {  193,   8, -2, 0 }, {  193,  12, -2, 0 }, {  193,  14, -2, 0 }, {  193,  44, -1, 0 },
-        {  193,  52,  0, 0 }, {  193,  96,  0, 0 }, {  193, 104,  4, 0 }, {  193, 207, -1, 0 }, {  194,   8,  4, 0 },
-        {  194,  16,  4, 0 }, {  195,   8,  5, 1 }, {  196,   4,  0, 1 }, {  197,   8,  5, 0 }, {  197,  98,  5, 0 },
-        {  198,   4, 10, 1 }, {  199, 448, 10, 1 }, {  200,   8,  5, 0 }, {  200,  12,  9, 0 }, {  200,  16,  2, 0 },
-        {  200,  20, -2, 0 }, {  200,  28,  4, 1 }, {  200,  30,  7, 1 }, {  200,  34,  8, 0 }, {  200,  44,  4, 0 },
-        {  200,  52, -1, 0 }, {  200,  58, -1, 0 }, {  200,  73,  2, 1 }, {  200,  75,  4, 0 }, {  200,  80, -1, 0 },
-        {  200,  84, -1, 0 }, {  200,  96, 10, 1 }, {  200,  97, -1, 0 }, {  200,  98,  5, 0 }, {  200, 108,  3, 0 },
-        {  200, 112,  3, 0 }, {  200, 116,  3, 0 }, {  200, 120,  3, 0 }, {  200, 128,  3, 1 }, {  200, 166,  5, 1 },
-        {  200, 178,  3, 0 }, {  200, 187,  2, 0 }, {  200, 192, -1, 0 }, {  200, 196, -2, 0 }, {  200, 208,  6, 1 },
-        {  200, 212,  3, 1 }, {  200, 234, -1, 0 }, {  200, 250,  0, 0 }, {  200, 253, -1, 0 }, {  200, 256,  3, 1 },
-        {  200, 258, -1, 0 }, {  200, 295,  8, 1 }, {  200, 316, -1, 0 }, {  200, 336,  3, 1 }, {  200, 359, -1, 0 },
-        {  200, 394, 10, 1 }, {  200, 399,  0, 1 }, {  200, 446, -1, 0 }, {  200, 3423, -1, 0 }, {  201,  41, -1, 0 },
-        {  201,  42, -1, 0 }, {  201,  44,  1, 1 }, {  201,  48,  1, 1 }, {  201, 173, 10, 0 }, {  202, 434,  7, 1 },
-        {  203,   7,  4, 0 }, {  203,   8,  4, 0 }, {  203,  16, -2, 0 }, {  203,  27,  4, 0 }, {  203,  28,  4, 0 },
-        {  203,  36, -1, 0 }, {  203,  48, -1, 0 }, {  203,  54,  4, 0 }, {  203,  81,  4, 0 }, {  203,  98,  5, 0 },
-        {  203, 108,  4, 0 }, {  203, 112, -1, 0 }, {  203, 183,  4, 0 }, {  203, 186, -1, 0 }, {  203, 200,  4, 1 },
-        {  203, 535,  5, 1 }, {  203, 724, -1, 0 }, {  204,  43,  1, 0 }, {  205,  56,  4, 1 }, {  205, 349, -1, 0 },
-        {  206,  48,  1, 1 }, {  207,   4, 10, 1 }, {  207,   8, 10, 1 }, {  207, 222, -1, 0 }, {  208,  80, -1, 0 },
-        {  208, 112, -1, 0 }, {  208, 187,  2, 0 }, {  208, 828, -1, 0 }, {  209,  75,  7, 0 }, {  210,   4,  0, 1 },
-        {  211,   8,  0, 1 }, {  212, 138,  5, 0 }, {  213,  89, -1, 0 }, {  214,  80,  5, 1 }, {  215,  28, 10, 0 },
-        {  216,  98,  5, 0 }, {  217,  36, 10, 1 }, {  218, 468, 10, 1 }, {  219, 138,  5, 0 }, {  220,  48,  1, 1 },
-        {  221, 168, -1, 0 }, {  221, 208,  6, 1 }, {  221, 454,  4, 1 }, {  222,   4,  0, 1 }, {  222,  27,  4, 0 },
-        {  222,  44,  4, 0 }, {  222,  48, -1, 0 }, {  222,  54,  4, 0 }, {  222,  81,  4, 0 }, {  222,  84,  0, 1 },
-        {  222, 108,  4, 0 }, {  223,   4, 10, 0 }, {  223,   8, -2, 1 }, {  223,  16, -2, 0 }, {  223,  27,  1, 0 },
-        {  223,  34,  5, 0 }, {  223,  43,  1, 0 }, {  223,  51,  1, 0 }, {  223,  52, -1, 0 }, {  223,  54,  1, 0 },
-        {  223,  59,  1, 0 }, {  223,  63,  1, 1 }, {  223, 102,  1, 0 }, {  223, 104, 10, 0 }, {  223, 132, -1, 0 },
-        {  223, 138,  5, 0 }, {  223, 148, -1, 0 }, {  223, 153,  1, 0 }, {  223, 180, -1, 0 }, {  223, 280, 10, 0 },
-        {  223, 286,  5, 0 }, {  223, 336, -1, 0 }, {  223, 340, 10, 1 }, {  223, 399,  0, 1 }, {  223, 454, -2, 1 },
-        {  223, 490,  1, 1 }, {  223, 557,  5, 0 }, {  223, 724, -1, 0 }, {  223, 810, -1, 0 }, {  224,   4,  9, 0 },
-        {  225,   8,  2, 1 }, {  225,  16, 10, 1 }, {  226, 200,  4, 1 }, {  227, 384, -1, 0 }, {  228,  26,  5, 0 },
-        {  228,  34, 10, 0 }, {  229,  12, -2, 0 }, {  229, 104,  2, 1 }, {  229, 198,  5, 0 }, {  229, 501,  4, 0 },
-        {  230,   4,  0, 0 }, {  231,  16, -1, 0 }, {  231,  36, -1, 0 }, {  231,  80, -1, 0 }, {  231, 112, -1, 0 },
-        {  231, 132, -1, 0 }, {  231, 168, -1, 0 }, {  231, 172,  4, 0 }, {  231, 234, -1, 0 }, {  231, 316, -1, 0 },
-        {  231, 446, -1, 0 }, {  231, 724, -1, 0 }, {  231, 828, -1, 0 }, {  232,   4,  2, 1 }, {  232,   8,  2, 1 },
-        {  232,  29,  2, 0 }, {  232,  51, -1, 0 }, {  232,  58,  2, 0 }, {  232,  73,  2, 1 }, {  232,  87,  2, 0 },
-        {  232, 116,  2, 0 }, {  232, 187,  2, 0 }, {  233,   8,  1, 0 }, {  233,  12,  1, 0 }, {  233, 232,  6, 1 },
-        {  234,  34,  5, 0 }, {  235,   4,  6, 1 }, {  235, 300, -1, 0 }, {  236,   4, -2, 0 }, {  236,   8, -2, 0 },
-        {  236,  12,  6, 0 }, {  236,  16,  4, 0 }, {  236,  20,  0, 0 }, {  236,  30,  0, 0 }, {  236,  44, -1, 0 },
-        {  236,  52, -2, 0 }, {  236,  60,  0, 0 }, {  236,  64, -2, 0 }, {  236,  68,  0, 0 }, {  236,  88,  5, 0 },
-        {  236,  96,  0, 0 }, {  236, 104,  4, 0 }, {  236, 183,  4, 0 }, {  236, 256,  5, 0 }, {  236, 310,  5, 0 },
-        {  236, 312,  5, 0 }, {  236, 490, -1, 0 }, {  236, 507,  2, 0 }, {  236, 849,  2, 0 }, {  236, 854, -1, 0 },
-        {  237, 434,  7, 1 }, {  238, 312,  5, 0 }, {  239,  28,  0, 1 }, {  240, 118,  1, 1 }, {  241, 118,  1, 1 },
-        {  242,   8,  8, 0 }, {  242,  12, -1, 0 }, {  242,  16, -2, 0 }, {  242,  20,  0, 0 }, {  242, 509, -1, 0 },
-        {  243,   4,  0, 0 }, {  243,  12,  0, 0 }, {  244,  36, 10, 1 }, {  245,  52,  6, 0 }, {  245, 349, -1, 0 },
-        {  245, 810, -1, 0 }, {  246,  68,  0, 0 }, {  246,  90, -1, 0 }, {  246, 106, -1, 0 }, {  246, 328, -1, 0 },
-        {  247,   4, -1, 0 }, {  247,  12,  7, 1 }, {  247,  29, -1, 0 }, {  247,  31, -1, 0 }, {  247,  44, -1, 0 },
-        {  247, 116,  6, 1 }, {  247, 167, 10, 0 }, {  247, 487,  0, 1 }, {  247, 501,  4, 0 }, {  248,   4, 10, 1 },
-        {  249, 148, -1, 0 }, {  249, 280, 10, 0 }, {  250,  43,  1, 0 }, {  251,  36, 10, 1 }, {  252, 849,  2, 0 },
-        {  252, 854, -1, 0 }, {  253, 849,  2, 0 }, {  253, 854, -1, 0 }, {  254, 198,  5, 0 }, {  254, 232,  6, 1 },
-        {  254, 535,  5, 1 }, {  255, 468, -1, 0 }, {  256,  36,  3, 1 }, {  256, 192, -1, 0 }, {  256, 256,  3, 1 },
-        {  256, 336, -2, 1 }, {  257,  26, -2, 0 }, {  257,  50, -1, 0 }, {  257,  58, -1, 0 }, {  258, 468, 10, 1 },
-        {  259,  24, 10, 0 }, {  260,  79,  6, 0 }, {  260, 468,  5, 0 }, {  261,  16, 10, 1 }, {  262,  16,  5, 0 },
-        {  263, 312,  5, 0 }, {  264,   4,  0, 1 }, {  264,   8,  0, 0 }, {  264,  12,  0, 0 }, {  264,  16, -1, 0 },
-        {  264,  28,  0, 0 }, {  264,  88, -1, 0 }, {  264,  90,  0, 0 }, {  264,  98,  5, 0 }, {  264, 102, -1, 0 },
-        {  264, 106, -1, 0 }, {  264, 172,  4, 0 }, {  264, 220, -1, 0 }, {  264, 222, -1, 0 }, {  264, 234, -1, 0 },
-        {  264, 286,  5, 0 }, {  264, 316, -1, 0 }, {  264, 328, -1, 0 }, {  264, 349, -1, 0 }, {  264, 446, -1, 0 },
-        {  264, 810, -1, 0 }, {  265,  12,  1, 1 }, {  265, 3423, -1, 0 }, {  266,  25,  4, 0 }, {  267, 168, -2, 0 },
-        {  267, 276,  0, 1 }, {  268, 577,  9, 0 }, {  269, 198,  5, 0 }, {  269, 220, -1, 0 }, {  269, 222, -1, 0 },
-        {  269, 328, -1, 0 }, {  270,  16, -2, 1 }, {  270,  37, -1, 0 }, {  271, 1206, 10, 0 }, {  272, 468, 10, 1 },
-        {  273,  90,  0, 0 }, {  274,   4,  0, 1 }, {  274,  12,  0, 1 }, {  274,  28,  0, 0 }, {  274,  64,  4, 0 },
-        {  274, 232,  6, 1 }, {  274, 394, 10, 1 }, {  274, 399,  0, 1 }, {  274, 454, -2, 1 }, {  274, 490,  1, 1 },
-        {  274, 854, -1, 0 }, {  275, 116, -2, 1 }, {  275, 136,  6, 0 }, {  276,   8, 10, 1 }, {  277,   8,  1, 0 },
-        {  278,   4,  1, 1 }, {  279,   8, -1, 0 }, {  280, 200,  4, 1 }, {  281,  12, -2, 0 }, {  281,  20,  2, 0 },
-        {  282,   8,  5, 1 }, {  282,  98,  5, 0 }, {  283, 434,  7, 1 }, {  284,   7,  4, 0 }, {  284,  12,  9, 0 },
-        {  284,  14, -2, 0 }, {  284,  16,  2, 0 }, {  284,  28,  4, 0 }, {  285,  44,  6, 0 }, {  285,  64,  6, 0 },
-        {  286, 173, 10, 0 }, {  287,   4, 10, 1 }, {  287, 649, -1, 0 }, {  288, 712, 10, 1 }, {  289,  44,  1, 1 },
-        {  289,  48,  1, 1 }, {  290,  48,  1, 1 }, {  291, 468, -1, 0 }, {  292, 712, 10, 1 }, {  293, 151,  8, 0 },
-        {  294,   8,  5, 0 }, {  294,  12, -1, 0 }, {  294,  44, -1, 0 }, {  294, 222, -1, 0 }, {  294, 359, -1, 0 },
-        {  294, 448, 10, 1 }, {  294, 507,  2, 0 }, {  294, 560,  4, 0 }, {  294, 614, -1, 0 }, {  294, 849,  2, 0 },
-        {  294, 854, -1, 0 }, {  295, 118,  1, 1 }, {  296,   4,  4, 0 }, {  296,  48,  4, 0 }, {  297,  31,  6, 0 },
-        {  297, 220, -1, 0 }, {  297, 232,  6, 1 }, {  298, 1238, 10, 0 }, {  299, 102, -1, 0 }, {  299, 168, -1, 0 },
-        {  299, 557,  5, 0 }, {  299, 724, -1, 0 }, {  299, 828, -1, 0 }, {  300,  16,  2, 0 }, {  300,  20,  2, 0 },
-        {  301,  48,  1, 1 }, {  302,  75,  4, 0 }, {  303,  38, -1, 0 }, {  304,   4,  6, 1 }, {  305, 183, -1, 0 },
-        {  306,   4, 10, 1 }, {  306,  51,  6, 0 }, {  306,  56,  6, 1 }, {  306,  60,  6, 1 }, {  306,  63,  4, 0 },
-        {  306, 168, -2, 0 }, {  306, 180, -1, 0 }, {  306, 276,  0, 1 }, {  306, 487,  0, 1 }, {  306, 501,  4, 0 },
-        {  306, 724, -1, 0 }, {  307, 194,  2, 0 }, {  308,   4,  5, 0 }, {  308,  13, -1, 0 }, {  308,  28,  5, 1 },
-        {  308,  88, -1, 0 }, {  308, 186, -1, 0 }, {  308, 535,  5, 1 }, {  308, 557,  5, 0 }, {  309,  26,  1, 0 },
-        {  310,  12, -2, 0 }, {  310,  16, -2, 0 }, {  310,  24, 10, 0 }, {  310,  28,  0, 0 }, {  311, 167, 10, 0 },
-        {  312,  93, 10, 0 }, {  313,   4,  4, 1 }, {  313,  16,  4, 0 }, {  314,   4,  4, 0 }, {  315,  79,  6, 0 },
-        {  316,  93, 10, 0 }, {  317, 468,  5, 0 }, {  318,   4, -2, 0 }, {  318,   8,  0, 0 }, {  318,  12, -2, 0 },
-        {  318,  20,  0, 0 }, {  318,  24, 10, 0 }, {  318,  28, -2, 0 }, {  318,  48,  4, 0 }, {  318,  90,  0, 0 },
-        {  318, 448, 10, 1 }, {  319,   4,  6, 1 }, {  319,  14, -2, 0 }, {  319,  80, -1, 0 }, {  319, 112, -1, 0 },
-        {  320, 183, -1, 0 }, {  321, 104, 10, 0 }, {  321, 130, -1, 0 }, {  322,   4, -2, 0 }, {  322,   8,  8, 1 },
-        {  322,  12,  4, 1 }, {  322,  27,  4, 0 }, {  322,  48, -1, 0 }, {  322,  54,  4, 0 }, {  322,  62, -1, 0 },
-        {  322,  81,  4, 0 }, {  322, 108,  4, 0 }, {  322, 173, 10, 0 }, {  323, 104, -1, 0 }, {  323, 250,  0, 0 },
-        {  324, 246, -2, 0 }, {  325,  22,  6, 0 }, {  326,  75,  7, 0 }, {  327, 208,  6, 1 }, {  327, 394, 10, 1 },
-        {  328, 104,  2, 1 }, {  329,   4,  1, 0 }, {  329,   8, -2, 0 }, {  329,  12,  6, 0 }, {  329,  14, -2, 0 },
-        {  329,  16,  5, 0 }, {  329,  20,  0, 0 }, {  329,  30,  0, 0 }, {  329,  41, -1, 0 }, {  329,  44,  6, 0 },
-        {  329,  56,  6, 1 }, {  329,  72,  4, 1 }, {  329,  88,  5, 0 }, {  329, 222, -1, 0 }, {  329, 253, -1, 0 },
-        {  329, 256,  5, 0 }, {  329, 286,  5, 0 }, {  329, 310,  5, 0 }, {  329, 312,  5, 0 }, {  329, 333, -1, 0 },
-        {  329, 400, -1, 0 }, {  329, 448, 10, 1 }, {  329, 468, 10, 1 }, {  330,  12, 10, 0 }, {  331,  12,  1, 1 },
-        {  331,  27,  4, 0 }, {  331,  54,  4, 0 }, {  331,  64,  4, 0 }, {  331,  81,  4, 0 }, {  331, 108,  4, 0 },
-        {  332,   4, -2, 1 }, {  332,   8,  2, 0 }, {  332,  16,  2, 0 }, {  332,  20,  2, 0 }, {  332,  28, 10, 0 },
-        {  332,  96, 10, 1 }, {  332, 102, -1, 0 }, {  332, 178,  3, 0 }, {  332, 336, -1, 0 }, {  332, 446, -1, 0 },
-        {  333,  16, -1, 0 }, {  333, 399,  0, 1 }, {  333, 810, -1, 0 }, {  334,  75,  7, 0 }, {  335,  28, 10, 0 },
-        {  336,   4,  0, 1 }, {  336,  12,  0, 1 }, {  336, 399,  0, 1 }, {  337,  62,  1, 0 }, {  337, 118,  1, 1 },
-        {  337, 151, 10, 0 }, {  338,   4, -2, 1 }, {  338,   8,  0, 0 }, {  338,  12,  0, 0 }, {  338,  16, -1, 0 },
-        {  338,  36, -1, 0 }, {  338,  52, -1, 0 }, {  338,  64,  4, 0 }, {  338,  90,  0, 0 }, {  338, 102, -1, 0 },
-        {  338, 106, -1, 0 }, {  338, 152, -1, 0 }, {  338, 168, -1, 0 }, {  338, 172,  4, 0 }, {  338, 207, -1, 0 },
-        {  338, 220, -1, 0 }, {  338, 222, -1, 0 }, {  338, 232,  6, 1 }, {  338, 234, -1, 0 }, {  338, 316, -1, 0 },
-        {  338, 328, -1, 0 }, {  338, 349, -1, 0 }, {  338, 394, 10, 1 }, {  338, 399,  0, 1 }, {  338, 446, -1, 0 },
-        {  338, 454,  4, 1 }, {  338, 490,  1, 1 }, {  338, 679, -1, 0 }, {  338, 810, -1, 0 }, {  338, 874, -1, 0 },
-        {  339,  24, 10, 0 }, {  340, 176,  0, 0 }, {  340, 179,  0, 0 }, {  341, 434,  7, 1 }, {  342,  27,  1, 0 },
-        {  343,   4, -2, 0 }, {  343,   8,  4, 0 }, {  343,  51,  1, 0 }, {  343,  63,  1, 1 }, {  343, 102,  1, 0 },
-        {  343, 153,  1, 0 }, {  344, 178,  3, 0 }, {  345, 712, 10, 1 }, {  346,   4, -2, 1 }, {  346,   8,  8, 1 },
-        {  346,  12,  1, 0 }, {  346,  13, -1, 0 }, {  346,  26,  1, 0 }, {  346,  44, -1, 0 }, {  346,  48,  1, 1 },
-        {  346,  51,  6, 0 }, {  346,  54, -1, 0 }, {  346,  63,  4, 0 }, {  346,  64, -1, 0 }, {  346,  97, -1, 0 },
-        {  346,  98,  5, 0 }, {  346, 152, -1, 0 }, {  346, 186, -1, 0 }, {  346, 200,  4, 1 }, {  346, 232,  6, 1 },
-        {  346, 258, -1, 0 }, {  346, 280, 10, 0 }, {  346, 295,  8, 1 }, {  346, 316, -1, 0 }, {  346, 349, -1, 0 },
-        {  346, 535,  5, 1 }, {  346, 874, -1, 0 }, {  347,   4,  1, 1 }, {  347,   8,  4, 0 }, {  347,  12, -1, 0 },
-        {  347,  16, 10, 1 }, {  347,  36, 10, 1 }, {  347,  48, -2, 1 }, {  347,  90, -1, 0 }, {  347,  98, -1, 0 },
-        {  347, 102, -1, 0 }, {  347, 220, -1, 0 }, {  347, 234, -1, 0 }, {  347, 258, -1, 0 }, {  347, 316, -1, 0 },
-        {  347, 328, -1, 0 }, {  347, 349, -1, 0 }, {  347, 446, -1, 0 }, {  347, 874, -1, 0 }, {  348,   8,  6, 1 },
-        {  349,  34,  8, 0 }, {  350, 173, 10, 0 }, {  351, 394, 10, 1 }, {  352,  98,  5, 0 }, {  352, 412,  4, 0 },
-        {  353,   4, -1, 0 }, {  353,  48,  4, 0 }, {  353,  62, -2, 0 }, {  353, 340, 10, 1 }, {  353, 520, -1, 0 },
-        {  354,  29,  2, 0 }, {  354,  58,  2, 0 }, {  354,  87,  2, 0 }, {  354, 116,  2, 0 }, {  354, 187,  2, 0 },
-        {  354, 333, -1, 0 }, {  354, 359, -1, 0 }, {  354, 489, 10, 1 }, {  354, 507,  2, 0 }, {  354, 509, -1, 0 },
-        {  354, 614, -1, 0 }, {  354, 849,  2, 0 }, {  354, 5658, 10, 0 }, {  355,  34,  5, 0 }, {  356,  44,  7, 1 },
-        {  357,  98,  5, 0 }, {  358,  43,  1, 0 }, {  358,  59,  1, 0 }, {  358,  88,  5, 0 }, {  359,   4, 10, 0 },
-        {  359,   8,  1, 1 }, {  359,  26,  1, 0 }, {  359,  27,  1, 0 }, {  360,   8,  8, 0 }, {  360,  20,  0, 0 },
-        {  361,  84,  2, 1 }, {  362, 915, 10, 0 }, {  363,   4, -2, 1 }, {  363,   8, -1, 0 }, {  363,  12,  0, 1 },
-        {  363,  16,  5, 0 }, {  363,  26,  5, 0 }, {  363,  27,  1, 0 }, {  363,  34, -2, 0 }, {  363,  36,  3, 1 },
-        {  363,  48, -2, 1 }, {  363,  51,  1, 0 }, {  363,  54,  1, 0 }, {  363,  63,  1, 1 }, {  363,  64, -1, 0 },
-        {  363, 102,  1, 0 }, {  363, 138,  5, 0 }, {  363, 148, -1, 0 }, {  363, 153,  1, 0 }, {  363, 187,  2, 0 },
-        {  363, 280, 10, 0 }, {  363, 399,  0, 1 }, {  364,   4,  1, 0 }, {  364,   8,  1, 0 }, {  365,  79,  6, 0 },
-        {  366,  53,  0, 0 }, {  367,  12,  2, 0 }, {  367, 116,  6, 1 }, {  367, 300, -1, 0 }, {  367, 333, -1, 0 },
-        {  367, 1206, 10, 0 }, {  368,  32,  4, 1 }, {  368,  44, -1, 0 }, {  368, 100,  4, 0 }, {  368, 116, -2, 1 },
-        {  369,   4, 10, 0 }, {  369,  12,  6, 0 }, {  369, 246,  5, 0 }, {  370,  52,  0, 0 }, {  370,  96,  0, 0 },
-        {  371,  24, 10, 0 }, {  372,  51,  1, 0 }, {  372,  54,  1, 0 }, {  372,  63,  1, 1 }, {  372, 102,  1, 0 },
-        {  372, 152, -1, 0 }, {  372, 153,  1, 0 }, {  373,  12,  2, 0 }, {  373,  44, -1, 0 }, {  373,  48, -1, 0 },
-        {  373,  64, -1, 0 }, {  373, 253, -1, 0 }, {  373, 359, -1, 0 }, {  374, 104,  4, 0 }, {  374, 198,  5, 0 },
-        {  375,   4,  4, 0 }, {  375,   8,  6, 0 }, {  375,  16,  5, 0 }, {  375,  28,  6, 0 }, {  375, 116,  6, 0 },
-        {  375, 118,  1, 1 }, {  375, 128,  6, 1 }, {  375, 336,  6, 1 }, {  376, 128, -2, 1 }, {  376, 256,  3, 1 },
-        {  377,  12,  7, 1 }, {  377,  20,  0, 0 }, {  377, 208,  6, 1 }, {  377, 509, -1, 0 }, {  378, 118,  1, 1 },
-        {  379,  36, 10, 1 }, {  380,  16, -2, 1 }, {  381,   4, -2, 0 }, {  381,   8, -2, 0 }, {  381,  12,  0, 0 },
-        {  381,  16,  5, 0 }, {  381,  20,  0, 0 }, {  381, 468, 10, 1 }, {  381, 509, -1, 0 }, {  381, 712, 10, 1 },
-        {  382,  15,  5, 1 }, {  383,   4, -2, 1 }, {  383,  84,  0, 1 }, {  383,  98, -1, 0 }, {  383, 166,  5, 1 },
-        {  383, 208,  6, 1 }, {  384,  52, -1, 0 }, {  384,  84, -1, 0 }, {  384, 196, -2, 0 }, {  385, 1046,  6, 0 },
-        {  386, 717,  6, 0 }, {  387,  12, 10, 0 }, {  388,   4, -2, 0 }, {  388,  16, -1, 0 }, {  388,  28,  5, 1 },
-        {  388, 112, -1, 0 }, {  388, 168, -1, 0 }, {  388, 828, -1, 0 }, {  389,   8,  6, 1 }, {  389,  79,  6, 0 },
-        {  390,  64, -2, 0 }, {  391,  38, -1, 0 },
+    const ModelKey kModelKeys[] = {
+        { 0x2B8CC51F243AEA7FULL, 116, kDefWrath },      // lightningball_green: wrath_missile, wrath_precast_hand
+        { 0xF03E46D99E16F10AULL, 51, kDefFire },        // ribbonne1_red2: model.MPQ Fireball_Missile_Low, PyroBlast_Missile
+        { 0xE3A8E814368FE07FULL, 51, kDefFire },        // lavalump2: model.MPQ Fireball_Missile_Low
+        { 0x18FE4A72158B7086ULL, 43, kDefFire },        // moltenrock: patch-P Fireball_Missile_Low/High, PyroBlast_Missile
+        { 0xE17B5A22AC5F2221ULL, 187, kDefFrost },      // ice3b_b: Frostbolt
+        { 0xD10AFB39F6B44C85ULL, 16, kDefFrost },       // shockwave10: Ice_Precast_Low_Hand, Ice_Cast_Low_Hand (mesh geoset)
+        { 0x7082FCC9EC8538BAULL, 16, kDefFrost },       // snowflake3: Ice_Precast_Low_Hand, Ice_Cast_Low_Hand
+        { 0x83A5F9B1AFDFE236ULL, 27, kDefArcane },      // purple_glow: Arcane_Missile_Lvl1
+        { 0x83A5F9B1AFDFE236ULL, 54, kDefArcane },      // purple_glow: Arcane_Missile_Lvl2 (+ Arcane_Missile)
+        { 0x83A5F9B1AFDFE236ULL, 81, kDefArcane },      // purple_glow: Arcane_Missile_Lvl3
+        { 0x83A5F9B1AFDFE236ULL, 108, kDefArcane },     // purple_glow: Arcane_Missile_Lvl4
+        { 0x806B43217DB0D40FULL, 8, kDefArcane },       // cyan_glow3: Magic_PreCast_Hand
+        { 0x806B43217DB0D40FULL, 16, kDefArcane },      // cyan_glow3: Magic_Cast_Hand
+        { 0xE0893931BE709F74ULL, 98, kDefShadow },      // purple_glow2: DeathCoil_Missile (Shadow Bolt, Death Coil)
+        { 0x3BFFC3DDD741E421ULL, 98, kDefShadow },      // skull: DeathCoil_Missile batch (v13: the bolt's other batches)
+        { 0x21AA57AD10583F99ULL, 98, kDefShadow },      // gradient64ba: DeathCoil_Missile batch
+        { 0x83A5F9B1AFDFE236ULL, 98, kDefShadow },      // purple_glow: DeathCoil_Missile batch (98 only; Arcane Missiles are 27..108)
+        { 0x82D25D62B5F9B83EULL, 98, kDefShadow },      // blue_glow2 (ammo): DeathCoil_Missile's remaining batch (v14)
+        { 0x12DF6289AA1D43FEULL, 116, kDefLightning },  // lightningball: LightningBolt_Missile, model.MPQ Lightning_PreCast_Low_Hand
+        { 0x12DF6289AA1D43FEULL, 108, kDefLightning },  // lightningball: patch-P Lightning_PreCast_Low_Hand
+        { 0x12DF6289AA1D43FEULL, 20, kDefLightning },   // lightningball: Lightning_Cast_Hand
     };
-    constexpr int kTexModelCount = static_cast<int>(sizeof(kTexModels) / sizeof(kTexModels[0]));
+    constexpr int kModelKeyCount = static_cast<int>(sizeof(kModelKeys) / sizeof(kModelKeys[0]));
 
-    // Fixed-function particle draws (no vertex shader): the casting-hand emitters and the emitter-only
-    // missiles (0 vertices) carry one of these textures; the draw is named by the texture alone. -2: a
-    // generic glow texture several schools share, coloured by the particle's own diffuse colour (or by the
-    // texture's hue when the draw has none).
+    // A fixed-function particle draw (track A): the casting hands of the fire spells are emitter-only
+    // models (0 vertices); their flame particles carry flamelicksmall. Keyed on the texture alone.
     struct ParticleKey
     {
-        unsigned short tex;
-        signed char    school;
+        unsigned long long tex;
+        int def;
     };
     const ParticleKey kParticleKeys[] = {
-        {   48,  5 }, {   71,  0 }, {  109,  0 }, {  137, -2 }, {  152,  2 }, {  173,  2 },
-        {  182,  5 }, {  185,  0 }, {  201,  1 }, {  204,  1 }, {  232,  2 }, {  247, -2 },
-        {  270, 10 }, {  274,  0 }, {  284, -2 }, {  300,  2 }, {  346, -2 }, {  347, -2 },
+        { 0x8354521E60F27A8CULL, kDefFire },    // flamelicksmall: Fire_Precast_Hand particles
+        { 0x74DE62C27EB20917ULL, kDefShadow },  // fire1a2: Shadow_Precast_*_Hand particles (v13; dark texture)
+        { 0x21AA57AD10583F99ULL, kDefShadow },  // gradient64ba: DeathCoil_Missile's particle emitter (v14: the bolt's light)
     };
     constexpr int kParticleKeyCount = static_cast<int>(sizeof(kParticleKeys) / sizeof(kParticleKeys[0]));
 
-    // Particle textures the spelltex table does not hold (v20: the emitter-only missiles it lacks),
-    // recognised by the top-mip hash SpellTexIndexAsync still computes for a texture outside the table.
-    // Sorted by hash.
-    struct ExtraParticleKey
+    // v15: the client reuses a texture object for another picture of the same size and format, so the
+    // cached hash can name the wrong texture; the model's vertex-buffer vertex count does not change with
+    // the picture. When (hash, verts) is not in kModelKeys, fall back to the vertex count alone: the
+    // spell's light then still fires (a wrong colour or a false positive is accepted - the owner asked
+    // for lights that never vanish over a strict match). Ambiguous counts default to the family the
+    // owner reported losing (lightning bolt 108/116/20, frost 187/16, shadow 98, fire 43/51).
+    struct VertsKey
     {
-        unsigned long long hash;
-        signed char    school;   // -2: the colour in col
-        float          col[3];
+        unsigned verts;
+        int def;
     };
-    const ExtraParticleKey kExtraParticleKeys[] = {
-        { 0x20EE1B0B3E52CB9DULL,  1, { 1.00f, 0.68f, 0.39f } },   // flamelicksmallblue
-        { 0xA5C0A741C4D28E31ULL, -2, { 1.00f, 0.77f, 0.64f } },   // partrockjagged
-        { 0x3F185CB6FAC22EC0ULL,  3, { 1.00f, 0.95f, 0.85f } },   // lightning_drkblue
-        { 0x3093DE0B6063BA59ULL,  5, { 0.58f, 0.34f, 1.00f } },   // skullspirit
+    const VertsKey kVertsKeys[] = {
+        { 43,  kDefFire },        // patch-P Fireball_Missile_Low/High, PyroBlast_Missile
+        { 51,  kDefFire },        // model.MPQ Fireball_Missile_Low, PyroBlast_Missile
+        { 187, kDefFrost },       // Frostbolt
+        { 16,  kDefFrost },       // Ice_PreCast_Low_Hand, Ice_Cast_Low_Hand geoset
+        { 98,  kDefShadow },      // DeathCoil_Missile (Shadow Bolt, Death Coil)
+        { 108, kDefLightning },   // patch-P Lightning_PreCast_Low_Hand (also Arcane_Missile_Lvl4: hash decides)
+        { 116, kDefLightning },   // LightningBolt_Missile, model.MPQ Lightning_PreCast_Low_Hand (also Wrath: hash decides)
+        { 20,  kDefLightning },   // Lightning_Cast_Hand
+        { 8,   kDefArcane },      // Magic_PreCast_Hand
+        { 27,  kDefArcane },      // Arcane_Missile_Lvl1
+        { 54,  kDefArcane },      // Arcane_Missile_Lvl2
+        { 81,  kDefArcane },      // Arcane_Missile_Lvl3
     };
-    constexpr int kExtraParticleKeyCount = static_cast<int>(sizeof(kExtraParticleKeys) / sizeof(kExtraParticleKeys[0]));
+    constexpr int kVertsKeyCount = static_cast<int>(sizeof(kVertsKeys) / sizeof(kVertsKeys[0]));
 
-    const ExtraParticleKey* FindExtraParticle(unsigned long long hash)
+    int FindModelDef(unsigned long long h, unsigned verts)
     {
-        if (!hash)
-            return nullptr;
-        int lo = 0, hi = kExtraParticleKeyCount - 1;
-        while (lo <= hi)
-        {
-            const int mid = (lo + hi) >> 1;
-            if (kExtraParticleKeys[mid].hash == hash)
-                return &kExtraParticleKeys[mid];
-            if (kExtraParticleKeys[mid].hash < hash)
-                lo = mid + 1;
-            else
-                hi = mid - 1;
-        }
-        return nullptr;
-    }
-
-    struct ModelMatch
-    {
-        int           school;   // -1 excluded, -2 hue, >= 0 school, -3 miss
-        unsigned char impact;
-    };
-
-    ModelMatch FindTexModel(int ti, unsigned verts)
-    {
-        if (ti < 0 || !verts)
-            return { -3, 0 };
-        int lo = 0, hi = kTexModelCount - 1;
-        while (lo <= hi)
-        {
-            const int mid = (lo + hi) >> 1;
-            const TexModel& m = kTexModels[mid];
-            if (m.tex == ti && m.verts == verts)
-                return { m.school, m.impact };
-            if (m.tex < ti || (m.tex == ti && m.verts < verts))
-                lo = mid + 1;
-            else
-                hi = mid - 1;
-        }
-        return { -3, 0 };
-    }
-
-    int FindParticleSchool(int ti)
-    {
-        if (ti < 0)
+        if (!verts)
             return -1;
-        int lo = 0, hi = kParticleKeyCount - 1;
-        while (lo <= hi)
+        if (h)
         {
-            const int mid = (lo + hi) >> 1;
-            const ParticleKey& k = kParticleKeys[mid];
-            if (k.tex == ti)
-                return k.school;
-            if (k.tex < ti)
-                lo = mid + 1;
-            else
-                hi = mid - 1;
+            for (int i = 0; i < kModelKeyCount; ++i)
+                if (kModelKeys[i].tex == h && kModelKeys[i].verts == verts)
+                    return kModelKeys[i].def;
         }
+        for (int i = 0; i < kVertsKeyCount; ++i)
+            if (kVertsKeys[i].verts == verts)
+                return kVertsKeys[i].def;
         return -1;
     }
 
-    bool HasAny(const char* s, std::initializer_list<const char*> keys)
+    int FindParticleDef(unsigned long long h)
     {
-        for (const char* k : keys)
-            if (std::strstr(s, k))
-                return true;
-        return false;
-    }
-
-    void LowerName(const char* name, char* out, size_t cap)
-    {
-        size_t i = 0;
-        for (; name && name[i] && i + 1 < cap; ++i)
-            out[i] = (name[i] >= 'A' && name[i] <= 'Z') ? static_cast<char>(name[i] - 'A' + 'a') : name[i];
-        out[i] = 0;
-    }
-
-    // Persistent unit effects and held items (a buff that glows on every buffed unit all the time, a
-    // thrown axe or a potion in hand): never a casting hand or a flying spell.
-    bool ExcludedName(const char* n)
-    {
-        return HasAny(n, { "state", "aura", "armor", "blessing", "sealof", "innerfire", "aspect", "totem",
-                           "spellobject", "conjureitem", "item_", "potion", "backpack", "trickortreat",
-                           "valentines", "firstaid", "miningpick", "smithing", "mug_missile", "missile_axe",
-                           "missile_wrench", "missile_hammer", "missile_boomerang", "missile_leatherball",
-                           "missile_snowball", "missile_thorns", "torch_missile", "torchspell", "dynamitea",
-                           "firecrackers", "romancandle", "errorcube", "invisible.m2", "lighttest", "ctfflag",
-                           "food_healeffect", "food_", "drink_", "tankard" });
-    }
-
-    // The spell school a model's name tells (the same rules as mpq/gen_spelllight_table.py's school_of,
-    // so a draw named by its geometry and one named by its texture get the same colour). -1: the name
-    // says nothing; the texture's own hue is used then.
-    int SchoolOfName(const char* n)
-    {
-        if (HasAny(n, { "poison", "venom", "acid", "deadly", "wound" }))
-            return kPoison;
-        if (HasAny(n, { "bloodlust" }))
-            return kPhysical;
-        if (HasAny(n, { "holy", "heal", "divine", "judgement", "exorcism", "purify", "consecration", "sanctuary",
-                        "layonhands", "prayer", "resurrect", "turnundead", "fistofjustice", "chastise", "righteous",
-                        "redemption", "aegis", "crusader", "holyword", "smite", "flashheal", "greaterheal",
-                        "handofreckoning" }))
-            return kHoly;
-        if (HasAny(n, { "moon", "starfire", "starshards", "starfall", "starsurge", "eclipse", "astral" }))
-            return kMoon;
-        if (HasAny(n, { "wrath", "nature", "entangling", "barkskin", "thorns", "cyclone", "faeriefire",
-                        "forceofnature", "bearfrenzy", "bearrage", "beast", "druid", "maul", "swipe", "rake",
-                        "markofwild", "markofbeast", "balance", "rejuvenat", "regrowth", "wildgrowth", "tranquility",
-                        "lifebloom", "earth", "shaman_rock", "spiritlink", "revivepet", "soothe", "loyalty" }))
-            return kNature;
-        if (HasAny(n, { "water", "bubble", "restoration", "manatide", "waterbolt", "waterwalking", "waterelemental",
-                        "shaman_heal" }))
-            return kWater;
-        if (HasAny(n, { "fire", "flame", "pyro", "hellfire", "meteor", "molten", "immolate", "incinerate", "searing",
-                        "burning", "infernal", "fel_", "rag_", "rainoffire", "eclipse_orange", "flare", "wildfire",
-                        "cinder", "blaze", "breath", "scorch", "conflagrate", "firework" }))
-            return kFire;
-        if (HasAny(n, { "ice", "frost", "snow", "freeze", "frozen", "blizzard", "chill", "cold", "freezing" }))
-            return kFrost;
-        if (HasAny(n, { "lightning", "shock", "thunder", "storm", "electr", "spark", "chainlightning",
-                        "calllightning" }))
-            return kLightning;
-        if (HasAny(n, { "shadow", "curse", "death", "coil", "corrupt", "soul", "drain", "lifetap", "fear", "mind",
-                        "sap", "banish", "demon", "unholy", "plague", "pestilence", "necro", "blood", "vampir",
-                        "dark", "seduction", "enslave", "wellofsouls", "atrocity", "cripple", "bestowdisease" }))
-            return kShadow;
-        if (HasAny(n, { "arcane", "magic", "mana", "blink", "counterspell", "polymorph", "slow", "amplify", "detect",
-                        "disenchant", "enchant", "summon", "conjure", "teleport", "portal", "brilliance", "clense",
-                        "abolish", "dispel", "removecurse", "nullify", "expose", "invisib", "mage", "spelllevelup",
-                        "levelup", "learn", "sparkle", "magicnet", "presence", "rune", "ritual", "create",
-                        "soulstone", "purge", "enlighten", "clearcasting", "farsight", "levitate", "innerfocus",
-                        "bind", "movementimmunity", "resist_immune", "poweroverwhelming", "enrage" }))
-            return kArcane;
-        if (HasAny(n, { "strike", "cleave", "backstab", "eviscerate", "sinister", "mutilate", "hemorrhage", "rend",
-                        "sunder", "kidney", "cheap", "gouge", "kick", "taunt", "shout", "battle", "berserk", "charge",
-                        "overpower", "whirlwind", "execute", "hamstring", "heroic", "mortal", "bloodthirst", "shield",
-                        "block", "slam", "carve", "basicstrike", "sprint", "evasion", "vanish", "stealth", "web",
-                        "net", "piercing", "shoot", "shot", "aimed", "volley", "auto", "melee", "swing", "intimidat",
-                        "demoraliz", "challeng", "reckon", "stance", "strength", "unyielding", "retaliat",
-                        "adrenaline", "maim", "smash", "savageblow", "headsplitter", "disarm", "feint", "distract",
-                        "explosive", "immolation", "dust", "boulder", "bomb", "parachute", "huntersmark", "eagleeye",
-                        "pathfind", "threatreduce", "weapontrail", "ribbontrail", "crow_baked", "spike", "slash",
-                        "zig", "goobolt", "slimelesser", "sandworm", "scythe", "cthune", "nefarian", "onyxia",
-                        "nightmare", "blackglow", "blueglow", "greenglow", "purpleglow", "redglow", "whiteglow",
-                        "yellowglow", "steam", "smoke", "reddust", "grounddust", "exploder", "resfx", "noname",
-                        "spawn", "holy", "turn", "damage", "attack" }))
-            return kPhysical;
+        if (!h)
+            return -1;
+        for (int i = 0; i < kParticleKeyCount; ++i)
+            if (kParticleKeys[i].tex == h)
+                return kParticleKeys[i].def;
         return -1;
-    }
-
-    // The texture's own bright-texel hue (spelltex.cpp col). False for a near-white texture (no hue of its
-    // own): such a draw gets NO light. Until v3 a near-white texture was pulled toward warm gold, which made
-    // every unnamed spell (all the Warlock skills outside the named table, the owner's "所有技能的光都是淡黄色")
-    // glow pale yellow; a colourless light is worse than none until the skill is in the named table.
-    bool TexHue(int ti, float out[3])
-    {
-        for (int j = 0; j < 3; ++j)
-            out[j] = kSchools[kHoly].colour[j];
-        if (ti < 0)
-            return false;
-        float c[3];
-        SpellTexColour(ti, c);
-        const float mx = (std::max)(c[0], (std::max)(c[1], c[2]));
-        const float mn = (std::min)(c[0], (std::min)(c[1], c[2]));
-        if (!(mx > 0.05f))
-            return false;
-        const float sat = (mx - mn) / mx;
-        if (sat < 0.25f)
-            return false;
-        for (int j = 0; j < 3; ++j)
-            out[j] = c[j] / mx;
-        return true;
     }
 
     // A draw seen this frame, before the camera is known: a model's clip-space origin (b * c2..c5), or a
     // particle centroid already in camera-relative world (viewSpace = false) or still in view space.
-    // gain: 1 for an orb; a beam sample's share (< 1); core: add the skill's 核心高光 light (coreCol).
-    constexpr int kSightMax = 64;
+    constexpr int kSightMax = 48;
     struct Sight
     {
-        bool        clip;       // true: v[4] is clip-space from a model's bone and c2..c5; false: v[3] a position
-        bool        viewSpace;  // particle only: position is in view space (identity world matrix)
-        bool        impact;     // a hit/impact effect: the light sticks to the target and goes when the effect does
-        bool        core;       // a named skill: a tighter core highlight light at the same place
-        bool        hand;       // Shadow Bolt's casting hand: v[4] clip origin, alt[3] the raw vertex centroid
-        float       gain;       // 1: an orb; beams: per-sample share
-        float       v[4];
-        float       alt[3];
-        float       col[3];
-        float       coreCol[3];
-        signed char school;     // -1: the texture's own hue
+        int   def;
+        bool  clip;        // true: v[4] is clip-space from a model's bone and c2..c5; false: v[3] a position
+        bool  viewSpace;   // particle/ribbon only: position is in view space (identity world matrix)
+        bool  hand;        // Shadow Bolt's casting hand: anchor picked in SpellLightGather
+        float gain;        // 1 for an orb, kBeamGain for a beam sample
+        float v[4];
+        float alt[3];      // hand only: the raw vertex centroid candidate (absolute world yards)
     };
     Sight g_sight[kSightMax];
     int   g_nSight = 0;
 
     // Lights held across frames: eased position, fade in on first seen, fade out when no longer drawn.
-    // An impact light (v20) is never eased and never outlives its draw: a hit burst attached to a running
-    // target left its glow behind and dragged it along after the target (the owner, 2026-12-26), so an
-    // impact light takes each frame's position as it is and is dropped the first frame its draw is gone.
-    constexpr int   kPoolMax = 24;
+    constexpr int   kPoolMax = 16;
     constexpr float kFadeIn  = 0.15f;
     constexpr float kFadeOut = 0.35f;
-    constexpr float kImpactFadeIn = 0.05f;
-    constexpr float kImpactGrace = 0.06f;   // an impact light survives a frame its draw skipped, no longer
     constexpr float kFollow2 = 8.0f * 8.0f;   // a sighting within 8 yards of a held light is the same light
-    constexpr float kMerge2  = 1.0f * 1.0f;   // sightings of one orb (its batches) within a yard are one
+    constexpr float kMerge2  = 1.0f * 1.0f;   // sightings of one orb (its geosets) within a yard are one
     struct Held
     {
-        bool        used;
-        bool        impact;
-        bool        core;
-        signed char school;
-        float       gain;
-        float       col[3];
-        float       coreCol[3];
-        float       pos[3];   // absolute world yards
-        double      born;
-        double      seen;
+        bool           used;
+        int            def;
+        float          gain;
+        float          pos[3];   // absolute world yards
+        double         born;
+        double         seen;
     };
     Held   g_pool[kPoolMax] = {};
     double g_lastLog = 0.0;
+    bool   g_defLogged[kDefCount] = {};   // v14: the first orb of each spell family is always logged
     double g_lastPoolLog = 0.0;
-    // Diagnostics (v2, 2026-12-30): one line per DISTINCT held draw signature (texture, vertex counts,
-    // pipeline) instead of a fixed number of lines in all. The owner's first-test log had its 48 "no match"
-    // lines all taken by one unrelated texture (armorreflect3) and its 96 "draw" lines all taken by the
-    // hand's shockwave10, so the missile and the beam never appeared. A signature is logged once per session.
-    constexpr int kSigMax = 192;
-    unsigned long long g_sig[kSigMax] = {};
-    int    g_nSig = 0;
     int    g_handLogs = 0;
     int    g_handPosLogs = 0;
-    bool   g_logged[kSchoolCount + 1] = {};   // the first orb of each school (the last slot: texture hue)
 
-    // key: tag (4 bits) | texture + 1 (20 bits) | verts (20 bits) | drawVerts (20 bits)
+    // Log de-duplication: a signature logs once until SpellLightReset.
+    constexpr int kSigMax = 192;
+    unsigned long long g_sig[kSigMax];
+    int g_nSig = 0;
     unsigned long long SigKey(int tag, int ti, unsigned a, unsigned b)
     {
-        return (static_cast<unsigned long long>(tag & 0xF) << 60) |
-               (static_cast<unsigned long long>(static_cast<unsigned>(ti + 1) & 0xFFFFF) << 40) |
-               (static_cast<unsigned long long>(a & 0xFFFFF) << 20) |
-               static_cast<unsigned long long>(b & 0xFFFFF);
+        const unsigned vals[4] = { static_cast<unsigned>(tag), static_cast<unsigned>(ti), a, b };
+        unsigned long long h = 0xcbf29ce484222325ULL;
+        for (int i = 0; i < 4; ++i)
+        {
+            h ^= vals[i];
+            h *= 0x100000001b3ULL;
+        }
+        return h;
     }
-
     bool SigFirst(unsigned long long key)
     {
         for (int i = 0; i < g_nSig; ++i)
             if (g_sig[i] == key)
                 return false;
-        if (g_nSig >= kSigMax)
-            return false;
-        g_sig[g_nSig++] = key;
+        if (g_nSig < kSigMax)
+            g_sig[g_nSig++] = key;
         return true;
-    }
-
-    // One line per distinct held draw, whatever its texture: vertex-shader ("vs"), fixed-function with a
-    // pixel shader ("ff-ps") or without ("ff"). This is the map of what the client actually draws for a
-    // spell; the named skills below are matched against it.
-    void ProbeHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d, int ti, int kind)
-    {
-        if (!g_cfg.spellabove.log)
-            return;
-        unsigned verts = d.count;
-        if (kind == 0)
-        {
-            if (!d.up && d.hasVB && d.vb && d.stride >= 12)
-            {
-                D3DVERTEXBUFFER_DESC vd = {};
-                if (SUCCEEDED(d.vb->lpVtbl->GetDesc(d.vb, &vd)))
-                    verts = vd.Size / d.stride;
-            }
-            else if (d.up && d.verts && d.count && d.stride >= 12)
-                verts = d.count;
-        }
-        // A vertex-shader draw is keyed by its vertex counts (the school table matches on them); a
-        // fixed-function draw only by its texture (its particle counts vary every frame: the first log's
-        // glowball alone gave 32 lines).
-        if (!SigFirst(kind == 0 ? SigKey(3, ti, verts, d.drawVerts) : SigKey(3 + kind, ti, 0, 0)))
-            return;
-        Log("spelllight: probe: tex %s (%d), %u verts (draw %u, count %u, first %u, stride %u), %s, %s",
-            ti >= 0 ? SpellTexName(ti) : "?", ti, verts, d.drawVerts, d.count, d.first, d.stride,
-            kind == 0 ? "vs" : kind == 1 ? "ff-ps" : "ff", d.up ? "up" : "vb");
     }
 
     bool Finite3(const float p[3])
@@ -795,33 +299,14 @@ namespace
         return true;
     }
 
-    bool SameFamily(signed char sa, const float ca[3], signed char sb, const float cb[3])
-    {
-        if (sa != sb)
-            return false;
-        if (sa >= 0)
-            return true;
-        // Both unnamed (texture hue): the same light when the hues point the same way.
-        float dot = 0.0f, na = 0.0f, nb = 0.0f;
-        for (int j = 0; j < 3; ++j)
-        {
-            dot += ca[j] * cb[j];
-            na += ca[j] * ca[j];
-            nb += cb[j] * cb[j];
-        }
-        return dot > 0.0f && dot * dot > 0.96f * 0.96f * na * nb;
-    }
-
-    void AddSight(signed char school, const float col[3], const float coreCol[3], bool impact, bool core, float gain,
-                  bool clip, bool viewSpace, float a, float b, float c, float d)
+    void AddSight(int def, bool clip, bool viewSpace, float gain, float a, float b, float c, float d)
     {
         if (g_nSight >= kSightMax)
             return;
         Sight& s = g_sight[g_nSight++];
+        s.def = def;
         s.clip = clip;
         s.viewSpace = viewSpace;
-        s.impact = impact;
-        s.core = core;
         s.hand = false;
         s.gain = gain;
         s.v[0] = a;
@@ -829,23 +314,16 @@ namespace
         s.v[2] = c;
         s.v[3] = d;
         s.alt[0] = s.alt[1] = s.alt[2] = 0.0f;
-        s.school = school;
-        for (int j = 0; j < 3; ++j)
-        {
-            s.col[j] = col[j];
-            s.coreCol[j] = coreCol[j];
-        }
     }
 
     // Shadow Bolt's casting hand: the clip-space origin v[4] (through the model's own matrices) plus the raw
-    // centroid alt[3] of the draw's vertices (candidate absolute world position). Which one is the hand is
-    // decided in SpellLightGather, where the camera and the player's position are known.
-    void AddSightHand(signed char school, const float col[3], const float coreCol[3], bool core, float gain,
-                      float a, float b, float c, float d, const float alt[3])
+    // centroid alt[3] of the draw's vertices. Which one is the hand is decided in SpellLightGather, where
+    // the camera and the player's position are known.
+    void AddSightHand(int def, const float clip[4], const float alt[3])
     {
         if (g_nSight >= kSightMax)
             return;
-        AddSight(school, col, coreCol, false, core, gain, true, false, a, b, c, d);
+        AddSight(def, true, false, 1.0f, clip[0], clip[1], clip[2], clip[3]);
         Sight& s = g_sight[g_nSight - 1];
         s.hand = true;
         s.alt[0] = alt[0];
@@ -853,22 +331,53 @@ namespace
         s.alt[2] = alt[2];
     }
 
-    // ---------------------------------------------------------------------------------------------------
-    // Beams (Drain Life, 2026-12-30): the two ends of the segment from a draw's vertices, kept in clip space
-    // (a stretched model) or view space (a fixed-function ribbon) until SpellLightGather knows the camera.
-    void AddBeam(bool clip, const float a[4], const float b[4], const float col[3])
+    // The two ends of a beam segment, kept in clip space (a stretched model) or view/world space (a ribbon)
+    // until SpellLightGather knows the camera.
+    void AddBeam(bool clip, bool viewSpace, int def, const float a[4], const float b[4])
     {
         if (g_nBeam >= kBeamMax)
             return;
         BeamSight& s = g_beams[g_nBeam++];
         s.clip = clip;
-        for (int j = 0; j < 3; ++j)
-            s.col[j] = col[j];
+        s.viewSpace = viewSpace;
+        s.def = def;
         for (int j = 0; j < 4; ++j)
         {
             s.a[j] = a[j];
             s.b[j] = b[j];
         }
+    }
+
+    // Reads up to 'max' vertex positions (x, y, z; stride apart) of a draw's captured vertices. Returns how
+    // many were read (0 when there are none).
+    int ReadVerts(const void* vdata, unsigned count, unsigned stride, int max, float (*out)[3])
+    {
+        if (!vdata || !out || max <= 0 || stride < 12 || !count)
+            return 0;
+        const unsigned n = count > static_cast<unsigned>(max) ? static_cast<unsigned>(max) : count;
+        const unsigned char* b = static_cast<const unsigned char*>(vdata);
+        for (unsigned i = 0; i < n; ++i)
+        {
+            const float* v = reinterpret_cast<const float*>(b + static_cast<size_t>(i) * stride);
+            out[i][0] = v[0];
+            out[i][1] = v[1];
+            out[i][2] = v[2];
+        }
+        return static_cast<int>(n);
+    }
+
+    // The model origin in clip space: first bone's translation (c31.w, c32.w, c33.w) through c2..c5.
+    // As in shadow.cpp's FromRegisters (m[row][col] = c[col*4+row]), each register holds a COLUMN of the
+    // row-vector matrix: oPos.x = dot(c2, r0), so clip[j] = dot(bone, register c(2+j)).
+    bool ClipOrigin(const float* vsConsts, float clip[4])
+    {
+        const float b[4] = { vsConsts[31 * 4 + 3], vsConsts[32 * 4 + 3], vsConsts[33 * 4 + 3], 1.0f };
+        for (int j = 0; j < 4; ++j)
+        {
+            const float* reg = vsConsts + (2 + j) * 4;
+            clip[j] = b[0] * reg[0] + b[1] * reg[1] + b[2] * reg[2] + reg[3];
+        }
+        return std::isfinite(clip[0]) && std::isfinite(clip[1]) && std::isfinite(clip[2]) && std::isfinite(clip[3]);
     }
 
     // The farthest pair of points in NDC (3D), returned as their clip-space vectors (before the w divide).
@@ -909,51 +418,12 @@ namespace
         return true;
     }
 
-    // Reads up to 'max' vertex positions (x, y, z; stride apart) of a held draw, read-only and without
-    // taking the system lock. Returns how many were read (0 on failure).
-    int ReadDrawVerts(const SpellLightDraw& d, int max, float (*out)[3])
-    {
-        if (!out || max <= 0 || d.stride < 12 || !d.count)
-            return 0;
-        const void* verts = nullptr;
-        void* locked = nullptr;
-        const unsigned count = d.count > static_cast<unsigned>(max) ? static_cast<unsigned>(max) : d.count;
-        if (d.up)
-            verts = d.verts;
-        else
-        {
-            if (!d.hasVB || !d.vb)
-                return 0;
-            const UINT offset = d.vbOff + d.first * d.stride;
-            if (FAILED(d.vb->lpVtbl->Lock(d.vb, offset, count * d.stride, &locked,
-                                          D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !locked)
-                return 0;
-            verts = locked;
-        }
-        int n = 0;
-        if (verts)
-        {
-            n = static_cast<int>(count);
-            const unsigned char* b = static_cast<const unsigned char*>(verts);
-            for (int i = 0; i < n; ++i)
-            {
-                const float* v = reinterpret_cast<const float*>(b + static_cast<size_t>(i) * d.stride);
-                out[i][0] = v[0];
-                out[i][1] = v[1];
-                out[i][2] = v[2];
-            }
-        }
-        if (locked)
-            d.vb->lpVtbl->Unlock(d.vb);
-        return n;
-    }
-
     // A beam drawn as a model (vertex shader): the draw's vertices through bone 0 (c31..c33, the matrix
     // the client stretches along the beam) and c2..c5 give the clip-space ends.
-    bool NoteModelBeam(const SpellLightDraw& d, const float f[34 * 4], const float col[3])
+    bool NoteModelBeam(const float* vsConsts, const void* vdata, unsigned vcount, unsigned vstride, int def)
     {
         float p[96][3];
-        const int n = ReadDrawVerts(d, 96, p);
+        const int n = ReadVerts(vdata, vcount, vstride, 96, p);
         if (n < 2)
             return false;
         float clip[96][4];
@@ -961,261 +431,45 @@ namespace
         {
             float q[3];
             for (int j = 0; j < 3; ++j)
-                q[j] = p[i][0] * f[31 * 4 + j] + p[i][1] * f[32 * 4 + j] + p[i][2] * f[33 * 4 + j] +
-                       f[(31 + j) * 4 + 3];
+                q[j] = p[i][0] * vsConsts[31 * 4 + j] + p[i][1] * vsConsts[32 * 4 + j] +
+                       p[i][2] * vsConsts[33 * 4 + j] + vsConsts[(31 + j) * 4 + 3];
             for (int k = 0; k < 4; ++k)
             {
-                const float* reg = f + (2 + k) * 4;
+                const float* reg = vsConsts + (2 + k) * 4;
                 clip[i][k] = q[0] * reg[0] + q[1] * reg[1] + q[2] * reg[2] + reg[3];
             }
         }
         float a[4], b[4];
         if (!BeamEndsClip(clip, n, a, b))
             return false;
-        AddBeam(true, a, b, col);
+        AddBeam(true, false, def, a, b);
         return true;
     }
 
-    // FNV-1a 64 of the first 12 bytes (the position) of every vertex, stride apart: the same fingerprint
-    // spellgeo.cpp bakes from the client's spell models, for a draw whose vertices come from client memory.
-    unsigned long long FnvVerts(const void* verts, unsigned count, unsigned stride)
+    // A beam drawn fixed-function (a ribbon): the farthest pair of its vertices in view space (identity
+    // world) or camera-relative world, like v17's particle centroid.
+    bool NoteBeamFF(int texIndex, const void* verts, unsigned count, unsigned stride, const D3DMATRIX& world)
     {
-        unsigned long long h = 0xcbf29ce484222325ULL;
-        const unsigned char* b = static_cast<const unsigned char*>(verts);
-        for (unsigned i = 0; i < count; ++i)
-        {
-            const unsigned char* q = b + static_cast<size_t>(i) * stride;
-            for (int k = 0; k < 12; ++k)
-            {
-                h ^= q[k];
-                h *= 0x100000001b3ULL;
-            }
-        }
-        return h;
-    }
-
-    // A model draw (vertex shader): colour from its geometry when spellgeo knows the model (and no light
-    // for a persistent effect or held item), else from its texture and vertex count. v20: no geometry
-    // lookup from a vertex buffer: GeoOfVB locks the whole buffer and hashes every vertex the first time a
-    // spell's buffer is seen (a hitch the frame must not pay), and on the live client the buffer vertices
-    // rarely match spellgeo anyway; the (texture, vertex count) table is what matches.
-    void NoteModelDraw(IDirect3DDevice9* dev, const SpellLightDraw& d, int ti)
-    {
-        auto* dv = dev->lpVtbl;
-        unsigned verts = 0;
-        int geo = -1;
-        if (!d.up && d.hasVB && d.vb && d.stride >= 12)
-        {
-            D3DVERTEXBUFFER_DESC vd = {};
-            if (SUCCEEDED(d.vb->lpVtbl->GetDesc(d.vb, &vd)))
-                verts = vd.Size / d.stride;
-        }
-        else if (d.up && d.verts && d.count && d.stride >= 12)
-        {
-            verts = d.count;
-            const unsigned long long h = FnvVerts(d.verts, verts, d.stride);
-            geo = SpellGeoFind(h, verts);
-        }
-        // Named skills first (2026-12-30): Shadow Bolt's missile (DeathCoil_Missile, 98 vertices) and Drain
-        // Life's beam (LifeDrain_Missile, 26 vertices) get their palette colour; every other draw goes
-        // through the school table exactly as before.
-        const SkillMatch sk = SkillOfModel(ti, verts, d.drawVerts);
-        signed char school = -1;
-        bool impact = false;
-        bool core = false;
-        float col[3] = { 0.0f, 0.0f, 0.0f };
-        float coreCol[3] = { 0.0f, 0.0f, 0.0f };
-        const char* src = "none";
-        if (sk.skill != kSkillNone)
-        {
-            school = sk.beam ? -1 : static_cast<signed char>(kShadow);
-            for (int j = 0; j < 3; ++j)
-            {
-                col[j] = sk.col[j];
-                coreCol[j] = sk.coreCol[j];
-            }
-            core = sk.core;
-            src = "skill";
-        }
-        else if (geo >= 0)
-        {
-            char lower[96];
-            LowerName(SpellGeoName(geo), lower, sizeof(lower));
-            if (ExcludedName(lower))
-                return;   // a persistent unit effect or held item: no light
-            impact = HasAny(lower, { "impact", "_hit" });
-            const int sc = SchoolOfName(lower);
-            if (sc >= 0)
-            {
-                school = static_cast<signed char>(sc);
-                for (int j = 0; j < 3; ++j)
-                    col[j] = kSchools[sc].colour[j];
-                src = "geo";
-            }
-            else
-            {
-                if (!TexHue(ti, col))
-                {
-                    if (g_cfg.spellabove.log && SigFirst(SigKey(12, ti, verts, d.drawVerts)))
-                        Log("spelllight: no light: near-white tex %s (%d), verts %u (draw %u), geo %d", SpellTexName(ti),
-                            ti, verts, d.drawVerts, geo);
-                    return;
-                }
-                src = "geo-hue";
-            }
-        }
-        else
-        {
-            // The table names a model by its view's vertex count. A vertex buffer that holds several
-            // batches (a shared dynamic buffer: 145 vertices, a 4-vertex draw) is not the view, so the
-            // draw's own vertex count is tried too.
-            ModelMatch tm = FindTexModel(ti, verts ? verts : d.drawVerts);
-            if (tm.school == -3 && d.drawVerts && d.drawVerts != verts)
-                tm = FindTexModel(ti, d.drawVerts);
-            if (tm.school == -1)
-                return;   // only persistent effects / held items use this texture at this count
-            impact = tm.impact != 0;
-            if (tm.school >= 0)
-            {
-                school = static_cast<signed char>(tm.school);
-                for (int j = 0; j < 3; ++j)
-                    col[j] = kSchools[tm.school].colour[j];
-                src = "tex";
-            }
-            else if (tm.school == -2)
-            {
-                if (!TexHue(ti, col))
-                {
-                    if (g_cfg.spellabove.log && SigFirst(SigKey(12, ti, verts, d.drawVerts)))
-                        Log("spelllight: no light: near-white tex %s (%d), verts %u (draw %u)", SpellTexName(ti), ti,
-                            verts, d.drawVerts);
-                    return;
-                }
-                src = "hue";
-            }
-            else
-            {
-                if (g_cfg.spellabove.log && SigFirst(SigKey(1, ti, verts, d.drawVerts)))
-                    Log("spelllight: no match: tex %s (%d), verts %u (draw %u), %s", SpellTexName(ti), ti, verts,
-                        d.drawVerts, d.up ? "up" : "vb");
-                return;
-            }
-        }
-        // First bone's translation: c31.w, c32.w, c33.w. c2..c5 are the next transform (projection, or
-        // view-projection), the model origin in clip space is bone * c2..c5, resolved with the camera later.
-        // As in shadow.cpp's FromRegisters (m[row][col] = c[col*4+row]), each register holds a COLUMN of the
-        // row-vector matrix: oPos.x = dot(c2, r0), so clip[j] = dot(bone, register c(2+j)).
-        float f[34 * 4];
-        std::memset(f, 0, sizeof(f));
-        dv->GetVertexShaderConstantF(dev, 0, f, 34);
-        const float b[4] = { f[31 * 4 + 3], f[32 * 4 + 3], f[33 * 4 + 3], 1.0f };
-        float clip[4];
-        for (int j = 0; j < 4; ++j)
-        {
-            const float* reg = f + (2 + j) * 4;
-            clip[j] = b[0] * reg[0] + b[1] * reg[1] + b[2] * reg[2] + reg[3];
-        }
-        if (!std::isfinite(clip[0]) || !std::isfinite(clip[1]) || !std::isfinite(clip[2]) || !std::isfinite(clip[3]))
-            return;
-        // A beam (Drain Life): its lights are sampled along the segment between the draw's farthest vertices.
-        // If the vertices cannot be read (no buffer, a lock failure), the bone origin orb below still lights it.
-        if (sk.beam && NoteModelBeam(d, f, col))
-        {
-            if (g_cfg.spellabove.log && SigFirst(SigKey(6, ti, verts, d.drawVerts)))
-                Log("spelllight: beam (model) tex %s (%d), %u verts (draw %u), colour (%.2f %.2f %.2f)", SpellTexName(ti),
-                    ti, verts, d.drawVerts, col[0], col[1], col[2]);
-            return;
-        }
-        // Shadow Bolt's casting hand: the draw's own origin came out far from the caster (the owner's log:
-        // a pale-yellow orb 221 yards away), so the raw vertex centroid and the player's own position are
-        // passed on as candidates; the gather picks the plausible one.
-        if (sk.hand)
-        {
-            float alt[3] = { 0.0f, 0.0f, 0.0f };
-            float p[32][3];
-            const int nv = ReadDrawVerts(d, 32, p);
-            if (nv > 0)
-            {
-                for (int i = 0; i < nv; ++i)
-                    for (int j = 0; j < 3; ++j)
-                        alt[j] += p[i][j];
-                for (int j = 0; j < 3; ++j)
-                    alt[j] /= static_cast<float>(nv);
-            }
-            if (g_cfg.spellabove.log && g_handLogs < 4)
-            {
-                ++g_handLogs;
-                Log("spelllight: draw skill: tex %s (%d), verts %u (draw %u), %d verts read, centroid (%.2f %.2f %.2f)"
-                    " [Shadow Bolt hand]", SpellTexName(ti), ti, verts, d.drawVerts, nv, alt[0], alt[1], alt[2]);
-            }
-            AddSightHand(static_cast<signed char>(kShadow), col, coreCol, core, 1.0f, clip[0], clip[1], clip[2], clip[3],
-                         alt);
-            return;
-        }
-        if (g_cfg.spellabove.log && SigFirst(SigKey(2 + (impact ? 1 : 0), ti, verts, d.drawVerts)))
-        {
-            Log("spelllight: draw %s: tex %s (%d), verts %u (draw %u), geo %d, school %s%s%s", src, SpellTexName(ti), ti,
-                verts, d.drawVerts, geo, school >= 0 ? kSchools[school].name : "hue", impact ? " (impact)" : "",
-                sk.skill == kSkillShadowBolt ? " [Shadow Bolt]" :
-                sk.skill == kSkillDrainLife ? " [Drain Life]" : "");
-        }
-        AddSight(school, col, coreCol, impact, core, 1.0f, true, false, clip[0], clip[1], clip[2], clip[3]);
-    }
-
-    // The byte offset of the diffuse colour in a fixed-function vertex, from its FVF; -1 if it has none.
-    int DiffuseOffset(DWORD fvf, UINT stride)
-    {
-        if (!(fvf & D3DFVF_DIFFUSE))
-            return -1;
-        UINT o = 0;
-        switch (fvf & D3DFVF_POSITION_MASK)
-        {
-        case D3DFVF_XYZ:    o = 12; break;
-        case D3DFVF_XYZRHW: o = 16; break;
-        case D3DFVF_XYZB1:  o = 16; break;
-        case D3DFVF_XYZB2:  o = 20; break;
-        case D3DFVF_XYZB3:  o = 24; break;
-        case D3DFVF_XYZB4:  o = 28; break;
-        case D3DFVF_XYZB5:  o = 32; break;
-        default:            return -1;
-        }
-        if (fvf & D3DFVF_NORMAL) o += 12;
-        if (fvf & D3DFVF_PSIZE)  o += 4;
-        return o + 4 <= stride ? static_cast<int>(o) : -1;
-    }
-
-    // A beam drawn fixed-function (a ribbon of view-space vertices, the Drain Life beam if the client draws
-    // it so): the farthest pair of its vertices in view space, colour from the first vertex's diffuse tint
-    // when that is saturated, else the skill's 主色. Returns false when the texture is not a beam's or the
-    // span is too short (then the caller treats the draw as an ordinary particle, if its texture is one).
-    bool NoteBeamFF(IDirect3DDevice9* dev, const SpellLightDraw& d, int ti)
-    {
-        if (!IsDrainBeamTex(ti))
-            return false;
         float p[96][3];
-        const int n = ReadDrawVerts(d, 96, p);
+        const int n = ReadVerts(verts, count, stride, 96, p);
         if (n < 2)
             return false;
-        auto* dv = dev->lpVtbl;
-        D3DMATRIX world = {}, view = {};
-        dv->GetTransform(dev, D3DTS_WORLD, &world);
-        dv->GetTransform(dev, D3DTS_VIEW, &view);
         const bool ident = WorldMatrixIdentity(world);
         float pv[96][3];
         for (int i = 0; i < n; ++i)
         {
-            float w[3];
             if (ident)
             {
-                w[0] = p[i][0]; w[1] = p[i][1]; w[2] = p[i][2];
+                pv[i][0] = p[i][0];
+                pv[i][1] = p[i][1];
+                pv[i][2] = p[i][2];
             }
             else
             {
                 for (int j = 0; j < 3; ++j)
-                    w[j] = p[i][0] * world.m[0][j] + p[i][1] * world.m[1][j] + p[i][2] * world.m[2][j] + world.m[3][j];
+                    pv[i][j] = p[i][0] * world.m[0][j] + p[i][1] * world.m[1][j] + p[i][2] * world.m[2][j] +
+                               world.m[3][j];
             }
-            for (int j = 0; j < 3; ++j)
-                pv[i][j] = w[0] * view.m[0][j] + w[1] * view.m[1][j] + w[2] * view.m[2][j] + view.m[3][j];
         }
         float best = -1.0f;
         int bi = 0, bj = 1;
@@ -1233,231 +487,17 @@ namespace
             }
         if (!(best >= kBeamMinLen * kBeamMinLen))
             return false;
-        float col[3];
-        for (int j = 0; j < 3; ++j)
-            col[j] = kDrainLifeCol[j];
-        // The vertex diffuse tint wins when it is saturated (the client tints the same ribbon per spell).
-        DWORD fvf = 0;
-        dv->GetFVF(dev, &fvf);
-        const int doff = DiffuseOffset(fvf, d.stride);
-        if (doff >= 0)
-        {
-            const void* verts = nullptr;
-            void* locked = nullptr;
-            if (d.up)
-                verts = d.verts;
-            else if (d.hasVB && d.vb &&
-                     SUCCEEDED(d.vb->lpVtbl->Lock(d.vb, d.vbOff + d.first * d.stride, d.stride, &locked,
-                                                  D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)))
-                verts = locked;
-            if (verts)
-            {
-                DWORD diff = 0;
-                std::memcpy(&diff, static_cast<const unsigned char*>(verts) + doff, 4);
-                const float r = ((diff >> 16) & 0xFF) / 255.0f, g = ((diff >> 8) & 0xFF) / 255.0f,
-                            bl = (diff & 0xFF) / 255.0f;
-                const float mx = (std::max)(r, (std::max)(g, bl));
-                const float mn = (std::min)(r, (std::min)(g, bl));
-                if (mx >= 0.18f && mx - mn >= 0.12f)
-                {
-                    col[0] = r / mx;
-                    col[1] = g / mx;
-                    col[2] = bl / mx;
-                }
-            }
-            if (locked)
-                d.vb->lpVtbl->Unlock(d.vb);
-        }
         const float a[4] = { pv[bi][0], pv[bi][1], pv[bi][2], 0.0f };
         const float b[4] = { pv[bj][0], pv[bj][1], pv[bj][2], 0.0f };
-        AddBeam(false, a, b, col);
-        if (g_cfg.spellabove.log && SigFirst(SigKey(9, ti, n, 0)))
+        AddBeam(false, ident, kDefDrain, a, b);
+        if (g_cfg.spellabove.log && SigFirst(SigKey(9, texIndex, n, 0)))
         {
-            Log("spelllight: beam (ff) tex %s (%d), %d verts, %.1f yd, colour (%.2f %.2f %.2f)", SpellTexName(ti), ti, n,
-                sqrtf(best), col[0], col[1], col[2]);
+            Log("spelllight: beam (ff) tex %s (%d), %d verts, %.1f yd, colour (%.2f %.2f %.2f) [Drain Life]",
+                SpellTexName(texIndex), texIndex, n, sqrtf(best), kDefs[kDefDrain].colour[0],
+                kDefs[kDefDrain].colour[1], kDefs[kDefDrain].colour[2]);
         }
         return true;
     }
-
-    // A fixed-function particle draw: the casting-hand emitters and the emitter-only missiles. school:
-    // >= 0 a school, -2 the texture's own hue; keyCol (not null): an extra key's own colour. The particle's
-    // diffuse tint wins when it has one: the client tints the same flame texture green or blue per spell.
-    void NoteParticleDraw(IDirect3DDevice9* dev, const SpellLightDraw& d, int ti, int school, const float* keyCol)
-    {
-        if (d.stride < 12 || !d.count)
-            return;
-        auto* dv = dev->lpVtbl;
-        D3DMATRIX world = {}, view = {};
-        dv->GetTransform(dev, D3DTS_WORLD, &world);
-        dv->GetTransform(dev, D3DTS_VIEW, &view);
-        const void* verts = nullptr;
-        void* locked = nullptr;
-        const unsigned count = d.count;
-        if (d.up)
-            verts = d.verts;
-        else
-        {
-            if (!d.hasVB || !d.vb || d.count > 4096u)
-                return;
-            const UINT offset = d.vbOff + d.first * d.stride;
-            if (FAILED(d.vb->lpVtbl->Lock(d.vb, offset, d.count * d.stride, &locked, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) ||
-                !locked)
-                return;
-            verts = locked;
-        }
-        if (verts)
-        {
-            const unsigned char* b = static_cast<const unsigned char*>(verts);
-            const unsigned n = count > 512 ? 512u : count;
-            double sx = 0.0, sy = 0.0, sz = 0.0;
-            for (unsigned i = 0; i < n; ++i)
-            {
-                const float* v = reinterpret_cast<const float*>(b + static_cast<size_t>(i) * d.stride);
-                sx += v[0];
-                sy += v[1];
-                sz += v[2];
-            }
-            const float x = static_cast<float>(sx / n), y = static_cast<float>(sy / n), z = static_cast<float>(sz / n);
-            const bool ident = WorldMatrixIdentity(world);
-            float p[3];
-            if (ident)
-            {
-                p[0] = x; p[1] = y; p[2] = z;
-            }
-            else
-            {
-                for (int j = 0; j < 3; ++j)
-                    p[j] = x * world.m[0][j] + y * world.m[1][j] + z * world.m[2][j] + world.m[3][j];
-            }
-            // Hand the centroid on in view space, whatever the world matrix was: the camera is not known
-            // until the gather, and the gather resolves a view-space sight with the frame's inverse view.
-            float pv[3];
-            for (int j = 0; j < 3; ++j)
-                pv[j] = p[0] * view.m[0][j] + p[1] * view.m[1][j] + p[2] * view.m[2][j] + view.m[3][j];
-            float col[3] = { 0.0f, 0.0f, 0.0f };
-            float coreCol[3] = { 0.0f, 0.0f, 0.0f };
-            signed char outSchool = static_cast<signed char>(school);
-            bool tinted = false;
-            bool core = false;
-            bool lit = true;
-            // A named skill's casting hand (Shadow Bolt: fire1a2) takes the skill's palette colour and core.
-            const SkillMatch sk = SkillOfParticle(ti);
-            if (sk.skill != kSkillNone)
-            {
-                for (int j = 0; j < 3; ++j)
-                {
-                    col[j] = sk.col[j];
-                    coreCol[j] = sk.coreCol[j];
-                }
-                outSchool = static_cast<signed char>(kShadow);
-                core = sk.core;
-                tinted = true;
-            }
-            DWORD fvf = 0;
-            dv->GetFVF(dev, &fvf);
-            const int doff = DiffuseOffset(fvf, d.stride);
-            DWORD diff = d.diffuse;
-            if (!diff && doff >= 0)
-                std::memcpy(&diff, b + doff, 4);
-            if (!tinted && diff)
-            {
-                const float r = ((diff >> 16) & 0xFF) / 255.0f, g = ((diff >> 8) & 0xFF) / 255.0f, bl = (diff & 0xFF) / 255.0f;
-                const float mx = (std::max)(r, (std::max)(g, bl));
-                const float mn = (std::min)(r, (std::min)(g, bl));
-                if (mx >= 0.18f && mx - mn >= 0.12f)
-                {
-                    col[0] = r / mx; col[1] = g / mx; col[2] = bl / mx;
-                    outSchool = -1;
-                    tinted = true;
-                }
-            }
-            if (!tinted)
-            {
-                if (keyCol)
-                {
-                    for (int j = 0; j < 3; ++j)
-                        col[j] = keyCol[j];
-                    outSchool = -1;
-                }
-                else if (school >= 0 && school < kSchoolCount)
-                {
-                    for (int j = 0; j < 3; ++j)
-                        col[j] = kSchools[school].colour[j];
-                }
-                else
-                {
-                    if (!TexHue(ti, col))
-                        lit = false;
-                    outSchool = -1;
-                }
-            }
-            if (g_cfg.spellabove.log && sk.skill != kSkillNone && SigFirst(SigKey(8, ti, count, 0)))
-            {
-                Log("spelllight: draw skill-particle: tex %s (%d), verts %u, school shadow%s", SpellTexName(ti), ti,
-                    count, sk.skill == kSkillShadowBolt ? " [Shadow Bolt]" : "");
-            }
-            if (lit)
-                AddSight(outSchool, col, coreCol, false, core, 1.0f, false, true, pv[0], pv[1], pv[2], 0.0f);
-        }
-        if (locked)
-            d.vb->lpVtbl->Unlock(d.vb);
-    }
-}
-
-void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
-{
-    // Only the 技能光照 checkbox (and the master switch) decides: the lights must keep working with
-    // [night] keepSpells at 0 (spellabove.enabled false), which is a separate feature.
-    if (!g_cfg.master || !g_cfg.spellabove.light || !dev || !d.tex)
-        return;
-    // v20: no LockRect on the spell light's path. A texture the cache does not know yet is copied on the
-    // GPU (UpdateTexture into system memory) and hashed a couple of frames later; until then it gives no
-    // light (the held light fades in, so nothing pops). SpellTexIndexAsync never blocks.
-    unsigned long long hash = 0;
-    const int ti = SpellTexIndexAsync(dev, d.tex, &hash);
-    auto* dv = dev->lpVtbl;
-    IDirect3DVertexShader9* vs = nullptr;
-    if (FAILED(dv->GetVertexShader(dev, &vs)))
-        vs = nullptr;
-    if (vs)
-    {
-        vs->lpVtbl->Release(vs);
-        ProbeHeldDraw(dev, d, ti, 0);
-        if (ti >= 0)
-            NoteModelDraw(dev, d, ti);
-        return;
-    }
-    // Fixed-function draw: only without a pixel shader (a mesh draw of an emitter-only model with a pixel
-    // shader is not the flame). A beam ribbon (Drain Life) first, then the particle emitter textures. The
-    // beam is tried before the pixel-shader test: a channel beam drawn with a pixel shader is still a beam.
-    IDirect3DPixelShader9* pix = nullptr;
-    bool hasPs = false;
-    if (SUCCEEDED(dv->GetPixelShader(dev, &pix)) && pix)
-    {
-        pix->lpVtbl->Release(pix);
-        hasPs = true;
-    }
-    ProbeHeldDraw(dev, d, ti, hasPs ? 1 : 2);
-    if (ti >= 0 && NoteBeamFF(dev, d, ti))
-        return;
-    if (hasPs)
-        return;
-    int ps = ti >= 0 ? FindParticleSchool(ti) : -1;
-    const ExtraParticleKey* extra = nullptr;
-    if (ps < 0)
-    {
-        if (ti >= 0)
-        {
-            if (g_cfg.spellabove.log && SigFirst(SigKey(7, ti, IsDrainBeamTex(ti) ? d.drawVerts : 0, 0)))
-                Log("spelllight: ff draw not lit: tex %s (%d), %u verts", SpellTexName(ti), ti, d.drawVerts);
-            return;
-        }
-        extra = FindExtraParticle(hash);   // a particle texture the spelltex table lacks (v20)
-        if (!extra)
-            return;
-        ps = extra->school;
-    }
-    NoteParticleDraw(dev, d, ti, ps, extra ? extra->col : nullptr);
 }
 
 void SpellLightFrameBegin()
@@ -1466,49 +506,175 @@ void SpellLightFrameBegin()
     g_nBeam = 0;
 }
 
+void SpellLightNoteModel(int texIndex, unsigned verts, unsigned drawVerts, int geoDef, const float* vsConsts,
+                         unsigned floats, const void* vdata, unsigned vcount, unsigned vstride)
+{
+    if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light || !vsConsts)
+        return;
+
+    // --- Named skills first (2026-12-30, 技能 3D 光照) ------------------------------------------------
+    // Drain Life's channel beam: lights sampled along the segment between the draw's farthest vertices. If
+    // its vertices cannot be read, one orb at the model's bone origin keeps the skill glowing.
+    if (IsDrainBeamTex(texIndex) && (verts == 26 || drawVerts == 26))
+    {
+        const bool beam = floats >= 34u * 4u && NoteModelBeam(vsConsts, vdata, vcount, vstride, kDefDrain);
+        if (g_cfg.spellabove.log && SigFirst(SigKey(6, texIndex, verts, drawVerts)))
+        {
+            const LightDef& d = kDefs[kDefDrain];
+            Log("spelllight: beam (model) tex %s (%d), %u verts (draw %u), %u read, colour (%.2f %.2f %.2f), %s"
+                " [Drain Life]", SpellTexName(texIndex), texIndex, verts, drawVerts, beam ? vcount : 0u, d.colour[0],
+                d.colour[1], d.colour[2], beam ? "sampled along it" : "one orb at its origin");
+        }
+        if (beam)
+            return;
+        if (floats >= 34u * 4u)
+        {
+            float clip[4];
+            if (ClipOrigin(vsConsts, clip))
+                AddSight(kDefDrain, true, false, 1.0f, clip[0], clip[1], clip[2], clip[3]);
+        }
+        return;
+    }
+    // Shadow Bolt's casting hand: the 4-vertex shockwave10 quads drawn with a vertex shader out of a shared
+    // 145-vertex buffer (a 4-vertex buffer of its own is another model, not the hand). The draw's own
+    // origin can come out far from the caster, so the vertex centroid and the player's own position are
+    // passed on as candidates; the gather picks the plausible one.
+    if (texIndex == kShadowHandModelTex && (verts == 145 || (drawVerts == 4 && verts != 4)))
+    {
+        if (floats < 34u * 4u)
+            return;
+        float clip[4];
+        if (!ClipOrigin(vsConsts, clip))
+            return;
+        float alt[3] = { 0.0f, 0.0f, 0.0f };
+        float p[32][3];
+        const int nv = ReadVerts(vdata, vcount, vstride, 32, p);
+        if (nv > 0)
+        {
+            for (int i = 0; i < nv; ++i)
+                for (int j = 0; j < 3; ++j)
+                    alt[j] += p[i][j];
+            for (int j = 0; j < 3; ++j)
+                alt[j] /= static_cast<float>(nv);
+        }
+        if (g_cfg.spellabove.log && g_handLogs < 6)
+        {
+            ++g_handLogs;
+            Log("spelllight: draw skill: tex %s (%d), verts %u (draw %u), %d verts read, centroid (%.2f %.2f %.2f)"
+                " [Shadow Bolt hand]", SpellTexName(texIndex), texIndex, verts, drawVerts, nv, alt[0], alt[1], alt[2]);
+        }
+        AddSightHand(kDefShadow, clip, alt);
+        return;
+    }
+    // Shadow Bolt's flying bolt (DeathCoil_Missile): 98 vertices, its batches named by the bolt's textures.
+    if (IsShadowMissileTex(texIndex) && (verts == 98 || drawVerts == 98))
+    {
+        if (floats < 34u * 4u)
+            return;
+        float clip[4];
+        if (!ClipOrigin(vsConsts, clip))
+            return;
+        if (g_cfg.spellabove.log && SigFirst(SigKey(2, texIndex, verts, drawVerts)))
+            Log("spelllight: draw skill: tex %s (%d), verts %u (draw %u) [Shadow Bolt missile]", SpellTexName(texIndex),
+                texIndex, verts, drawVerts);
+        AddSight(kDefShadow, true, false, 1.0f, clip[0], clip[1], clip[2], clip[3]);
+        return;
+    }
+
+    // --- v17 behaviour ---------------------------------------------------------------------------------
+    // v16: the model's geometry names the spell family (the client's texture objects can be reused for
+    // another picture, so the texture hash alone can name the wrong spell); fall back to the texture
+    // tables only when the draw carried no geometry identity.
+    int def = -1;
+    if (geoDef >= 0 && geoDef < kDefCount)
+        def = geoDef;
+    else if (geoDef == -2)
+        def = FindModelDef(SpellTexHash(texIndex), verts);
+    if (def < 0 || floats < 34u * 4u)
+        return;
+    float clip[4];
+    if (!ClipOrigin(vsConsts, clip))
+        return;
+    AddSight(def, true, false, 1.0f, clip[0], clip[1], clip[2], clip[3]);
+}
+
+void SpellLightNoteParticle(int texIndex, const void* verts, unsigned count, unsigned stride, const D3DMATRIX& world)
+{
+    if (!g_cfg.master || !g_cfg.spellabove.enabled || !g_cfg.spellabove.light || !verts || !count || stride < 12)
+        return;
+    // Drain Life's beam drawn fixed-function (a ribbon): its longest vertex span is the segment. Only the
+    // ribbon textures (ribbonne1, acidsplash1); clouds8x8 is shared by many spells' cloud particles.
+    if (texIndex == kDrainBeamTex[0] || texIndex == kDrainBeamTex[1])
+    {
+        if (NoteBeamFF(texIndex, verts, count, stride, world))
+            return;
+    }
+    const int def = FindParticleDef(SpellTexHash(texIndex));
+    if (def < 0)
+        return;
+    const unsigned char* b = static_cast<const unsigned char*>(verts);
+    const unsigned n = count > 512 ? 512u : count;
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        const float* v = reinterpret_cast<const float*>(b + static_cast<size_t>(i) * stride);
+        sx += v[0];
+        sy += v[1];
+        sz += v[2];
+    }
+    const float x = static_cast<float>(sx / n), y = static_cast<float>(sy / n), z = static_cast<float>(sz / n);
+    const bool ident = WorldMatrixIdentity(world);
+    float p[3];
+    if (ident)
+    {
+        p[0] = x; p[1] = y; p[2] = z;
+    }
+    else
+    {
+        for (int j = 0; j < 3; ++j)
+            p[j] = x * world.m[0][j] + y * world.m[1][j] + z * world.m[2][j] + world.m[3][j];
+    }
+    AddSight(def, false, ident, 1.0f, p[0], p[1], p[2], 0.0f);
+}
+
 int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRIX& invCamVP, const D3DMATRIX& invView)
 {
-    const SpellAboveSettings& s = g_cfg.spellabove;
-    // Independent of s.enabled ([night] keepSpells): the owner's WTF had keepSpells 0 and the lights
-    // went out completely, the 技能光照 checkbox had no effect any more.
-    const bool on = g_cfg.master && s.light;
     // Resolve this frame's sightings to absolute world positions, whatever the camera did.
-    float resolved[kSightMax][3], resolvedCol[kSightMax][3], resolvedCore[kSightMax][3];
+    float resolved[kSightMax][3];
+    int   resolvedDef[kSightMax];
     float resolvedGain[kSightMax];
-    signed char resolvedSchool[kSightMax];
-    bool resolvedImpact[kSightMax], resolvedHasCore[kSightMax];
-    int nr = 0;
+    int   nr = 0;
     // The local player's chest: the anchor of last resort for Shadow Bolt's casting hand (the hand is at
     // the caster, and the caster of a player's spell is the player).
     float pp[3] = { 0.0f, 0.0f, 0.0f };
     const bool havePlayer = ClientPlayer(pp);
     if (havePlayer)
         pp[2] += 1.2f;
-    if (on)
+    if (g_cfg.master && g_cfg.spellabove.enabled && g_cfg.spellabove.light)
     {
         for (int i = 0; i < g_nSight; ++i)
         {
-            const Sight& st = g_sight[i];
+            const Sight& s = g_sight[i];
             float rel[3];
-            if (st.clip)
+            if (s.clip)
             {
-                const float w = st.v[0] * invCamVP.m[0][3] + st.v[1] * invCamVP.m[1][3] + st.v[2] * invCamVP.m[2][3] +
-                                st.v[3] * invCamVP.m[3][3];
+                const float w = s.v[0] * invCamVP.m[0][3] + s.v[1] * invCamVP.m[1][3] + s.v[2] * invCamVP.m[2][3] +
+                                s.v[3] * invCamVP.m[3][3];
                 if (std::fabs(w) < 1e-6f)
                     continue;
                 for (int j = 0; j < 3; ++j)
-                    rel[j] = (st.v[0] * invCamVP.m[0][j] + st.v[1] * invCamVP.m[1][j] + st.v[2] * invCamVP.m[2][j] +
-                              st.v[3] * invCamVP.m[3][j]) / w;
+                    rel[j] = (s.v[0] * invCamVP.m[0][j] + s.v[1] * invCamVP.m[1][j] + s.v[2] * invCamVP.m[2][j] +
+                              s.v[3] * invCamVP.m[3][j]) / w;
             }
-            else if (st.viewSpace)
+            else if (s.viewSpace)
             {
                 for (int j = 0; j < 3; ++j)
-                    rel[j] = st.v[0] * invView.m[0][j] + st.v[1] * invView.m[1][j] + st.v[2] * invView.m[2][j] +
+                    rel[j] = s.v[0] * invView.m[0][j] + s.v[1] * invView.m[1][j] + s.v[2] * invView.m[2][j] +
                              invView.m[3][j];
             }
             else
             {
-                rel[0] = st.v[0]; rel[1] = st.v[1]; rel[2] = st.v[2];
+                rel[0] = s.v[0]; rel[1] = s.v[1]; rel[2] = s.v[2];
             }
             if (!Finite3(rel))
                 continue;
@@ -1518,23 +684,23 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
             float abs[3] = { rel[0] + cam[0], rel[1] + cam[1], rel[2] + cam[2] };
             if (!Finite3(abs))
                 continue;
-            // A named skill's casting hand (Shadow Bolt): three candidates — the raw vertex centroid (right
-            // when the client's particle quads are already in world yards), the draw's own matrix origin
-            // (right when the shader's constants are the model's), and the player's chest. The centroid wins
-            // when it sits at the player (within 5 yards); else the own origin when it is near the player
-            // (within 25 yards); else the player. The owner's first test: the own origin was 221 yards off.
-            if (st.hand && havePlayer)
+            // Shadow Bolt's casting hand: three candidates — the raw vertex centroid (right when the
+            // client's quads are already in world yards), the draw's own matrix origin (right when the
+            // shader's constants are the model's), and the player's chest. The centroid wins when it sits
+            // at the player (within 5 yards); else the own origin when it is near the player (within 25
+            // yards); else the player.
+            if (s.hand && havePlayer)
             {
                 auto dist = [](const float a[3], const float b[3]) {
                     const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
                     return sqrtf(x * x + y * y + z * z);
                 };
                 const float dOwn = dist(abs, pp);
-                const float dAlt = Finite3(st.alt) ? dist(st.alt, pp) : 1e9f;
+                const float dAlt = Finite3(s.alt) ? dist(s.alt, pp) : 1e9f;
                 const char* chosen = "player";
                 if (dAlt < 5.0f)
                 {
-                    abs[0] = st.alt[0]; abs[1] = st.alt[1]; abs[2] = st.alt[2];
+                    abs[0] = s.alt[0]; abs[1] = s.alt[1]; abs[2] = s.alt[2];
                     chosen = "vertex centroid";
                 }
                 else if (dOwn < 25.0f)
@@ -1550,13 +716,11 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                         "from the player)", abs[0], abs[1], abs[2], chosen, dOwn, dAlt < 1e8f ? dAlt : -1.0f);
                 }
             }
-            // One orb is drawn as several batches (geosets) in the same frame: merge those of one family.
+            // One orb can be drawn as several geosets in the same frame: merge those of one spell.
             bool dup = false;
             for (int k = 0; k < nr && !dup; ++k)
             {
-                if (resolvedImpact[k] != st.impact || resolvedHasCore[k] != st.core ||
-                    std::fabs(resolvedGain[k] - st.gain) > 1e-4f ||
-                    !SameFamily(resolvedSchool[k], resolvedCol[k], st.school, st.col))
+                if (resolvedDef[k] != s.def || std::fabs(resolvedGain[k] - s.gain) > 1e-4f)
                     continue;
                 const float dx = resolved[k][0] - abs[0], dy = resolved[k][1] - abs[1], dz = resolved[k][2] - abs[2];
                 if (dx * dx + dy * dy + dz * dz < kMerge2)
@@ -1565,19 +729,14 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
             if (dup)
                 continue;
             for (int j = 0; j < 3; ++j)
-            {
                 resolved[nr][j] = abs[j];
-                resolvedCol[nr][j] = st.col[j];
-                resolvedCore[nr][j] = st.coreCol[j];
-            }
-            resolvedImpact[nr] = st.impact;
-            resolvedHasCore[nr] = st.core;
-            resolvedGain[nr] = st.gain;
-            resolvedSchool[nr++] = st.school;
+            resolvedDef[nr] = s.def;
+            resolvedGain[nr] = s.gain;
+            ++nr;
         }
         // Beams (Drain Life): the two ends resolved to absolute world yards, then lights sampled along the
         // segment (2 to kBeamSamples, at least ~2.5 yards apart). The samples are sights of their own, with
-        // a share of an orb's gain and no core light, and go through the same merge and pool as the orbs.
+        // a share of an orb's gain, and go through the same merge and pool as the orbs.
         for (int bi = 0; bi < g_nBeam && nr < kSightMax; ++bi)
         {
             const BeamSight& bs = g_beams[bi];
@@ -1600,11 +759,15 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                         rel[j] = (v[0] * invCamVP.m[0][j] + v[1] * invCamVP.m[1][j] + v[2] * invCamVP.m[2][j] +
                                   v[3] * invCamVP.m[3][j]) / w;
                 }
-                else
+                else if (bs.viewSpace)
                 {
                     for (int j = 0; j < 3; ++j)
                         rel[j] = v[0] * invView.m[0][j] + v[1] * invView.m[1][j] + v[2] * invView.m[2][j] +
                                  invView.m[3][j];
+                }
+                else
+                {
+                    rel[0] = v[0]; rel[1] = v[1]; rel[2] = v[2];
                 }
                 if (!Finite3(rel))
                 {
@@ -1631,19 +794,13 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                 if (d2 >= 0.0025f && d2 <= 400.0f * 400.0f && nr < kSightMax)
                 {
                     for (int j = 0; j < 3; ++j)
-                    {
                         resolved[nr][j] = mid[j];
-                        resolvedCol[nr][j] = bs.col[j];
-                        resolvedCore[nr][j] = bs.col[j];
-                    }
-                    resolvedImpact[nr] = false;
-                    resolvedHasCore[nr] = false;
-                    resolvedGain[nr] = 1.0f;
-                    resolvedSchool[nr++] = -1;
+                    resolvedDef[nr] = bs.def;
+                    resolvedGain[nr++] = 1.0f;
                     if (g_cfg.spellabove.log && g_beamLogs < 12)
                     {
                         ++g_beamLogs;
-                        Log("spelllight: beam too short (%.2f yd): one orb at its middle instead", len);
+                        Log("spelllight: beam too short (%.2f yd): one orb at its middle instead [Drain Life]", len);
                     }
                 }
                 continue;
@@ -1651,9 +808,9 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
             int samples = static_cast<int>(len / 2.5f) + 1;
             if (samples < 2) samples = 2;
             if (samples > kBeamSamples) samples = kBeamSamples;
-            for (int sidx = 0; sidx < samples && nr < kSightMax; ++sidx)
+            for (int si = 0; si < samples && nr < kSightMax; ++si)
             {
-                const float t = static_cast<float>(sidx) / static_cast<float>(samples - 1);
+                const float t = static_cast<float>(si) / static_cast<float>(samples - 1);
                 float abs[3], rel[3];
                 for (int j = 0; j < 3; ++j)
                 {
@@ -1666,8 +823,7 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                 bool dup = false;
                 for (int k = 0; k < nr && !dup; ++k)
                 {
-                    if (resolvedImpact[k] || resolvedHasCore[k] || std::fabs(resolvedGain[k] - kBeamGain) > 1e-4f ||
-                        !SameFamily(resolvedSchool[k], resolvedCol[k], -1, bs.col))
+                    if (resolvedDef[k] != bs.def || std::fabs(resolvedGain[k] - kBeamGain) > 1e-4f)
                         continue;
                     const float ddx = resolved[k][0] - abs[0], ddy = resolved[k][1] - abs[1], ddz = resolved[k][2] - abs[2];
                     if (ddx * ddx + ddy * ddy + ddz * ddz < kMerge2)
@@ -1676,15 +832,9 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                 if (dup)
                     continue;
                 for (int j = 0; j < 3; ++j)
-                {
                     resolved[nr][j] = abs[j];
-                    resolvedCol[nr][j] = bs.col[j];
-                    resolvedCore[nr][j] = bs.col[j];
-                }
-                resolvedImpact[nr] = false;
-                resolvedHasCore[nr] = false;
-                resolvedGain[nr] = kBeamGain;
-                resolvedSchool[nr++] = -1;
+                resolvedDef[nr] = bs.def;
+                resolvedGain[nr++] = kBeamGain;
             }
         }
     }
@@ -1699,9 +849,8 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
         float bd = kFollow2;
         for (int i = 0; i < kPoolMax; ++i)
         {
-            if (!g_pool[i].used || taken[i] || g_pool[i].impact != resolvedImpact[k] ||
-                g_pool[i].core != resolvedHasCore[k] || std::fabs(g_pool[i].gain - resolvedGain[k]) > 1e-4f ||
-                !SameFamily(g_pool[i].school, g_pool[i].col, resolvedSchool[k], resolvedCol[k]))
+            if (!g_pool[i].used || taken[i] || g_pool[i].def != resolvedDef[k] ||
+                std::fabs(g_pool[i].gain - resolvedGain[k]) > 1e-4f)
                 continue;
             const float dx = g_pool[i].pos[0] - resolved[k][0], dy = g_pool[i].pos[1] - resolved[k][1],
                         dz = g_pool[i].pos[2] - resolved[k][2];
@@ -1711,11 +860,8 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
         if (best >= 0)
         {
             Held& h = g_pool[best];
-            // An impact light sits on the target: it takes this frame's position as it is (easing it made
-            // the glow lag a running target).
-            const float follow = h.impact ? 1.0f : 0.5f;
             for (int j = 0; j < 3; ++j)
-                h.pos[j] += (resolved[k][j] - h.pos[j]) * follow;
+                h.pos[j] += (resolved[k][j] - h.pos[j]) * 0.5f;
             h.seen = now;
             taken[best] = true;
             continue;
@@ -1727,16 +873,10 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
                 continue;
             Held& h = g_pool[i];
             h.used = true;
-            h.impact = resolvedImpact[k];
-            h.core = resolvedHasCore[k];
+            h.def = resolvedDef[k];
             h.gain = resolvedGain[k];
-            h.school = resolvedSchool[k];
             for (int j = 0; j < 3; ++j)
-            {
                 h.pos[j] = resolved[k][j];
-                h.col[j] = resolvedCol[k][j];
-                h.coreCol[j] = resolvedCore[k][j];
-            }
             h.born = now;
             h.seen = now;
             taken[i] = true;
@@ -1755,16 +895,10 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
             {
                 Held& h = g_pool[oldest];
                 h.used = true;
-                h.impact = resolvedImpact[k];
-                h.core = resolvedHasCore[k];
+                h.def = resolvedDef[k];
                 h.gain = resolvedGain[k];
-                h.school = resolvedSchool[k];
                 for (int j = 0; j < 3; ++j)
-                {
                     h.pos[j] = resolved[k][j];
-                    h.col[j] = resolvedCol[k][j];
-                    h.coreCol[j] = resolvedCore[k][j];
-                }
                 h.born = now;
                 h.seen = now;
                 taken[oldest] = true;
@@ -1772,90 +906,94 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
         }
     }
 
-    // The night's share: 0 by day, 1 at night, eased over [night] fade hours. The spell lights are a night
-    // effect only: by day they fade out completely.
-    const float night = LampGlowNightWeight();
-    const float strength = s.lightStrength * 0.01f;   // 0..1
-    const float glowMul = kGlowBase * strength * night;
-    const float surfMul = kSurfaceBase * strength * night;
-    float reach = kReachBase * night;
-    if (reach < kReachMin) reach = kReachMin;
-    if (reach > kReachMax) reach = kReachMax;
-
-    int n = 0;
-    if (out && max > 0 && night > 0.0f && strength > 0.0f)
+    if (g_cfg.spellabove.log && nr > 0)
     {
-        for (int i = 0; i < kPoolMax && n < max && n < kSpellLightMax; ++i)
+        const int d0 = resolvedDef[0];
+        const bool first = !g_defLogged[d0];
+        if (first || g_lastLog <= 0.0 || now - g_lastLog >= 0.5)
         {
-            Held& h = g_pool[i];
-            if (!h.used)
-                continue;
-            const double age = now - h.seen;
-            // An impact light goes as soon as its effect stops being drawn (a couple of frames of grace for
-            // a draw the client skips): it never lingers where the target was.
-            if (age > (h.impact ? kImpactGrace : kFadeOut))
-            {
-                h.used = false;
-                continue;
-            }
-            const float fadeOut = h.impact ? 1.0f : static_cast<float>(age < 0.0 ? 1.0 : 1.0 - age / kFadeOut);
-            float fadeIn = static_cast<float>((now - h.born) / (h.impact ? kImpactFadeIn : kFadeIn));
-            if (fadeIn < 0.0f) fadeIn = 0.0f;
-            if (fadeIn > 1.0f) fadeIn = 1.0f;
-            fadeIn = fadeIn * fadeIn * (3.0f - 2.0f * fadeIn);
-            const float fade = fadeIn * fadeOut;
-            LampLight& L = out[n++];
-            L = LampLight{};
-            for (int j = 0; j < 3; ++j)
-            {
-                L.pos[j] = h.pos[j] - cam[j];
-                L.colour[j] = h.col[j];
-            }
-            L.reach = reach;
-            L.dist = sqrtf(L.pos[0] * L.pos[0] + L.pos[1] * L.pos[1] + L.pos[2] * L.pos[2]);
-            L.kind = 0;
-            L.fire = false;
-            L.fill = false;
-            L.spell = true;
-            L.glowGain = glowMul * fade * h.gain;
-            L.shineGain = surfMul * fade * h.gain;
-            // A named skill's 核心高光: a second, tighter light in the core colour at the same place, so the
-            // halo's centre is brighter and paler than its rim. Not for beam samples (they have gain < 1).
-            if (h.core && n < max && n < kSpellLightMax)
-            {
-                LampLight& C = out[n++];
-                C = LampLight{};
-                for (int j = 0; j < 3; ++j)
-                {
-                    C.pos[j] = L.pos[j];
-                    C.colour[j] = h.coreCol[j];
-                }
-                C.reach = reach * 0.45f;
-                if (C.reach < kReachMin) C.reach = kReachMin;
-                C.dist = L.dist;
-                C.kind = 0;
-                C.fire = false;
-                C.fill = false;
-                C.spell = true;
-                C.glowGain = glowMul * fade * 0.55f;
-                C.shineGain = surfMul * fade * 0.35f;
-            }
+            g_defLogged[d0] = true;
+            g_lastLog = now;
+            const LightDef& d = kDefs[d0];
+            const float rx = resolved[0][0] - cam[0], ry = resolved[0][1] - cam[1], rz = resolved[0][2] - cam[2];
+            Log("spelllight: %s orb at camera-relative (%.2f %.2f %.2f), %.1f yd, %d this frame%s", d.name,
+                rx, ry, rz, sqrtf(rx * rx + ry * ry + rz * rz), nr, first ? " (first this session)" : "");
         }
     }
 
-    if (g_cfg.spellabove.log && nr > 0)
+    if (!out || max <= 0)
+        return 0;
+    const SpellAboveSettings& s = g_cfg.spellabove;
+    // The daytime share of a spell's light (2026-12-22, the owner): the lamps' DayScale against lightDayFull,
+    // the [lamps] day value ("Lamps by Day") that counts as full strength. By day the glow, the light on
+    // surfaces and the reach all follow it in proportion (0 puts the light out); at night, and indoors as
+    // [lamps] indoors says, they are never more than full.
+    const float dayFull = s.lightDayFull > 0.0f ? s.lightDayFull * 0.01f : 0.29f;
+    float dayF = LampGlowDayScale() / dayFull;
+    if (dayF < 0.0f) dayF = 0.0f;
+    if (dayF > 1.0f) dayF = 1.0f;
+    if (dayF <= 0.0f)
+        return 0;
+    const float glowMul = s.lightGlow * 0.01f * dayF;
+    const float surfMul = s.lightSurface * 0.01f * dayF;
+    int n = 0;
+    for (int i = 0; i < kPoolMax && n < max; ++i)
     {
-        const signed char sc = resolvedSchool[0];
-        const int slot = sc >= 0 ? sc : kSchoolCount;
-        const bool first = !g_logged[slot];
-        if (first || g_lastLog <= 0.0 || now - g_lastLog >= 0.5)
+        Held& h = g_pool[i];
+        if (!h.used)
+            continue;
+        const double age = now - h.seen;
+        if (age > kFadeOut)
         {
-            g_logged[slot] = true;
-            g_lastLog = now;
-            const float rx = resolved[0][0] - cam[0], ry = resolved[0][1] - cam[1], rz = resolved[0][2] - cam[2];
-            Log("spelllight: %s orb at camera-relative (%.2f %.2f %.2f), %.1f yd, %d this frame%s",
-                sc >= 0 ? kSchools[sc].name : "texhue", rx, ry, rz, sqrtf(rx * rx + ry * ry + rz * rz), nr,
-                first ? " (first this session)" : "");
+            h.used = false;
+            continue;
+        }
+        const float fadeOut = static_cast<float>(age < 0.0 ? 1.0 : 1.0 - age / kFadeOut);
+        float fadeIn = static_cast<float>((now - h.born) / kFadeIn);
+        if (fadeIn < 0.0f) fadeIn = 0.0f;
+        if (fadeIn > 1.0f) fadeIn = 1.0f;
+        fadeIn = fadeIn * fadeIn * (3.0f - 2.0f * fadeIn);
+        const float fade = fadeIn * fadeOut * h.gain;
+        const LightDef& d = kDefs[h.def];
+        float reach = s.lightReach > 0.0f ? s.lightReach : d.reach;
+        reach *= dayF;
+        if (reach < 0.25f) reach = 0.25f;
+        if (reach > 60.0f) reach = 60.0f;
+        LampLight& L = out[n++];
+        L = LampLight{};
+        for (int j = 0; j < 3; ++j)
+        {
+            L.pos[j] = h.pos[j] - cam[j];
+            L.colour[j] = d.colour[j];
+        }
+        L.reach = reach;
+        L.dist = sqrtf(L.pos[0] * L.pos[0] + L.pos[1] * L.pos[1] + L.pos[2] * L.pos[2]);
+        L.kind = 0;
+        L.fire = false;
+        L.fill = false;
+        L.spell = true;
+        L.glowGain = d.glow * glowMul * fade;
+        L.shineGain = d.surface * surfMul * fade;
+        // 核心高光 (named skills): a second, tighter light at the same place in the paler core colour, so the
+        // halo's centre is brighter than its rim.
+        if (d.core && n < max)
+        {
+            LampLight& C = out[n++];
+            C = LampLight{};
+            for (int j = 0; j < 3; ++j)
+            {
+                C.pos[j] = L.pos[j];
+                C.colour[j] = d.coreCol[j];
+            }
+            C.reach = reach * 0.45f;
+            if (C.reach < 0.25f) C.reach = 0.25f;
+            C.dist = L.dist;
+            C.kind = 0;
+            C.fire = false;
+            C.fill = false;
+            C.spell = true;
+            C.glowGain = d.glow * 0.55f * glowMul * fade;
+            C.shineGain = d.surface * 0.35f * surfMul * fade;
         }
     }
     if (g_cfg.spellabove.log && n > 0)
@@ -1863,25 +1001,23 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
         if (g_lastPoolLog <= 0.0 || now - g_lastPoolLog >= 2.0)
         {
             g_lastPoolLog = now;
-            char by[240];
+            char byDef[200];
             int at = 0;
-            by[0] = 0;
-            for (int sc = -1; sc < kSchoolCount; ++sc)
+            for (int d = 0; d < kDefCount; ++d)
             {
                 int c = 0;
                 for (int i = 0; i < kPoolMax; ++i)
-                    if (g_pool[i].used && g_pool[i].school == sc && now - g_pool[i].seen <= kFadeOut)
+                    if (g_pool[i].used && g_pool[i].def == d && now - g_pool[i].seen <= kFadeOut)
                         ++c;
                 if (!c)
                     continue;
-                if (at > 0 && at < static_cast<int>(sizeof(by)) - 2)
-                    by[at++] = ' ';
-                if (at < static_cast<int>(sizeof(by)) - 24)
-                    at += snprintf(by + at, sizeof(by) - at, "%s %d", sc >= 0 ? kSchools[sc].name : "hue", c);
+                if (at > 0 && at < static_cast<int>(sizeof(byDef)) - 2)
+                    byDef[at++] = ' ';
+                if (at < static_cast<int>(sizeof(byDef)) - 24)
+                    at += snprintf(byDef + at, sizeof(byDef) - at, "%s %d", kDefs[d].name, c);
             }
-            by[at < static_cast<int>(sizeof(by)) ? at : static_cast<int>(sizeof(by)) - 1] = 0;
-            Log("spelllight: gathered %d spell light(s) into the lamp pass (%s; night %.0f%%, strength %.0f%%)", n,
-                by, night * 100.0f, s.lightStrength);
+            byDef[at < static_cast<int>(sizeof(byDef)) ? at : static_cast<int>(sizeof(byDef)) - 1] = 0;
+            Log("spelllight: gathered %d spell light(s) into the lamp pass (%s; day %.0f%%)", n, byDef, dayF * 100.0f);
         }
     }
     return n;
@@ -1893,12 +1029,12 @@ void SpellLightReset()
     g_nSight = 0;
     std::memset(g_beams, 0, sizeof(g_beams));
     g_nBeam = 0;
-    g_beamLogs = 0;
     std::memset(g_pool, 0, sizeof(g_pool));
     g_lastLog = 0.0;
+    std::memset(g_defLogged, 0, sizeof(g_defLogged));
     g_lastPoolLog = 0.0;
-    g_nSig = 0;
     g_handLogs = 0;
     g_handPosLogs = 0;
-    std::memset(g_logged, 0, sizeof(g_logged));
+    g_beamLogs = 0;
+    g_nSig = 0;
 }
