@@ -16,6 +16,8 @@ name: build-comfyatmosphere-spellabove
 # Dials: [spelllight] enabled / intensity / hand / missile / beam / surface / reach / log.
 # Other spells follow on the same logic once these two are confirmed in game.
 #
+# v11 (2026-12-31): the per-draw hook is gated per frame (g_watch: only while the player casts/channels a
+# known spell or a light is alive); night weight and cast state taken once a frame.
 # v10 (2026-12-31): channels sent by class (channel:warlock / named single-channel spells), HD fireball
 # missile from its fire particles (static braziers dropped), purple_glow2 cast gate, 50 yd missile radius,
 # draw log with distance and the rejecting flag, cast state and night state logged.
@@ -138,6 +140,11 @@ jobs:
           grep -n "kManaBeam | kNearBeam" comfyatmosphere/src/spelllight.cpp
           grep -n "kRedBeam | kNearBeam" comfyatmosphere/src/spelllight.cpp
           grep -n "kDrainGlow }" comfyatmosphere/src/spelllight.cpp
+          # v11: idle cost (watch gate per frame).
+          grep -n "g_watch" comfyatmosphere/src/spelllight.cpp
+          grep -n "g_nightOn" comfyatmosphere/src/spelllight.cpp
+          grep -n "if (!g_watch)" comfyatmosphere/src/spelllight.cpp
+          grep -n "v11 (2026-12-31)" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
