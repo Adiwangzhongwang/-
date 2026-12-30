@@ -1,19 +1,19 @@
 name: build-comfyatmosphere-spellabove
 
-# Builds the modified ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere, the
-# 2026-12-26 source, commit 573aa2b) from the source tree committed in comfyatmosphere/.
+# Builds the modified ComfyAtmosphere (WoW 1.12 atmosphere mod, aloofbit/comfyatmosphere) from the source
+# tree committed in comfyatmosphere/.
 #
-# Baseline: the 573aa2b tree as it came from the owner's zip, untouched in its own features —
-#   [general] spellsOnTop (spells.cpp: the held additive draws drawn after the sun shadows, the fog
-#   and the night's darkness) and [night] keepSpells (spellabove.cpp: the spell layer over the night).
-# On top of it (2026-12-30, 技能 3D 光照): the spell lights of the 2026-12-23 "eee" build ported onto
-# this tree (spelllight.cpp, the [spellabove] light / lightGlow / lightSurface / lightReach /
-# lightDayFull dials, the comfySpellLight* CVars and the addon's 技能光照 sliders), with named skills:
-#   Shadow Bolt  casting hand (shockwave10 4-vertex quads + fire1a2 particles) and flying bolt
-#                (DeathCoil_Missile, 98 vertices): 主色 #944DFF + 核心高光 #D4B8FF
-#   Drain Life   channeled beam (LifeDrain_Missile, 26 vertices; or a fixed-function ribbon) sampled along
-#                the segment: 主色 #5CFF6E
-# Every other spell keeps the eee build's family lights.
+# Baseline: the owner's 2026-12-26 source tree, with its own [general] spellsOnTop (spells.cpp: held
+# additive draws drawn after the sun shadows, the fog and the night's darkness) and [night] keepSpells
+# (spellabove.cpp: the spell layer over the night) intact.
+# On top of it (spelllight v1, first version, 2026-12-30): 3D lights for spell effects, one spell of each
+# kind so one Warlock can test both:
+#   Shadow Bolt (#6)  casting hand glow (fire1a2 particles; the texture is dark, the colour comes from the
+#                     table) + flying bolt glow (deathcoil_missile.m2): main #8A3CFF, core #D6BCFF
+#   Drain Life (#23)  channeled beam glow (lifedrain_missile.m2, or the ribbonne1 fixed-function ribbon),
+#                     sampled along the segment: main #5CFF6E, core #D8FFE0
+# Dials: [spelllight] enabled / intensity / hand / missile / beam / surface / reach / log.
+# Other spells follow on the same logic once these two are confirmed in game.
 #
 # Usage:
 #   Actions -> build-comfyatmosphere-spellabove -> Run workflow
@@ -38,42 +38,33 @@ jobs:
         shell: bash
         run: |
           set -e
-          # The 573aa2b baseline, its own spell systems intact.
           test -f comfyatmosphere/src/spells.cpp
           test -f comfyatmosphere/src/spellabove.cpp
           test -f comfyatmosphere/src/spelltex.cpp
           test -f comfyatmosphere/src/spellgeo.cpp
           test -f comfyatmosphere/src/spelllight.cpp
+          test -f comfyatmosphere/src/spelllight.h
           grep -n "spells.cpp" comfyatmosphere/CMakeLists.txt
           grep -n "spellabove.cpp" comfyatmosphere/CMakeLists.txt
           grep -n "spelllight.cpp" comfyatmosphere/CMakeLists.txt
-          grep -n "spellsOnTop" comfyatmosphere/comfyatmos.ini
-          grep -n "spellsOnTop" comfyatmosphere/src/config.h
-          grep -n "keepSpells" comfyatmosphere/comfyatmos.ini
-          # The spell lights and the "eee" build's CVar controls.
-          grep -n "lightGlow" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/comfyatmos.ini
-          grep -n "comfySpellLight" comfyatmosphere/src/cvars.cpp
-          grep -n "comfySpellLightGlow" comfyatmosphere/src/cvars.cpp
-          grep -n "comfySpellLightSurface" comfyatmosphere/src/cvars.cpp
-          grep -n "comfySpellLightReach" comfyatmosphere/src/cvars.cpp
-          grep -n "comfySpellLightDayFull" comfyatmosphere/src/cvars.cpp
-          grep -n "comfySpellLightGlow" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "comfySpellLightSurface" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "comfySpellLightReach" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "comfySpellLightDayFull" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "LampGlowDayScale" comfyatmosphere/src/lampglow.h comfyatmosphere/src/lampglow.cpp
-          # The named skills (2026-12-30): Shadow Bolt hand + bolt, Drain Life beam.
-          grep -n "kShadowHandModelTex" comfyatmosphere/src/spelllight.cpp
-          grep -n "IsDrainBeamTex" comfyatmosphere/src/spelllight.cpp
-          grep -n "NoteModelBeam" comfyatmosphere/src/spelllight.cpp
-          grep -n "NoteBeamFF" comfyatmosphere/src/spelllight.cpp
-          grep -n "AddSightHand" comfyatmosphere/src/spelllight.cpp
-          grep -n "coreCol" comfyatmosphere/src/spelllight.cpp
-          grep -n "SpellLightNoteModel" comfyatmosphere/src/spells.cpp
-          grep -n "SpellLightNoteModel" comfyatmosphere/src/spelllight.h
-          grep -n "SpellLightWantsVerts" comfyatmosphere/src/spells.cpp comfyatmosphere/src/spelllight.cpp
-          grep -n "SpellLightFrameBegin" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
-          grep -n "SpellLightGather" comfyatmosphere/src/lampglow.cpp
+          # Spell lights (spelllight v1): settings, wiring and the two spells.
+          grep -n "struct SpellLightSettings" comfyatmosphere/src/config.h
+          grep -n "kSpellLight" comfyatmosphere/src/config.cpp
+          grep -n "spelllight" comfyatmosphere/comfyatmos.ini
+          grep -n "NoteSpellLightDraw" comfyatmosphere/src/comfyatmos.cpp
+          grep -n "SpellLightNoteDraw" comfyatmosphere/src/spelllight.h comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightGather" comfyatmosphere/src/lampglow.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightActive" comfyatmosphere/src/lampglow.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightFrameBegin" comfyatmosphere/src/comfyatmos.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellLightReset" comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "LampDrawPoints" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellAboveGeoOfVB" comfyatmosphere/src/spellabove.h comfyatmosphere/src/spellabove.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "scolour" comfyatmosphere/src/lamps.h comfyatmosphere/src/lampglow.cpp
+          # The two spells of v1.
+          grep -n "fire1a2" comfyatmosphere/src/spelllight.cpp
+          grep -n "deathcoil_missile.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "lifedrain_missile.m2" comfyatmosphere/src/spelllight.cpp
+          grep -n "ribbonne1" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
