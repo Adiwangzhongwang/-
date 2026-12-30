@@ -6,8 +6,9 @@ name: build-comfyatmosphere-spellabove
 # Baseline: the owner's 2026-12-26 source tree, with its own [general] spellsOnTop (spells.cpp: held
 # additive draws drawn after the sun shadows, the fog and the night's darkness) and [night] keepSpells
 # (spellabove.cpp: the spell layer over the night) intact.
-# On top of it (spelllight v1, first version, 2026-12-30): 3D lights for spell effects, one spell of each
-# kind so one Warlock can test both:
+# On top of it (spelllight v2, 2026-12-31): 3D lights for spell effects, one spell of each kind so one
+# Warlock can test both. v2 adds [spelllight] log diagnostics and a 30 s stats line, drops the ZWRITE
+# filter, hashes geometry for every vertex buffer draw and joins a frame's matched draws into one light:
 #   Shadow Bolt (#6)  casting hand glow (fire1a2 particles; the texture is dark, the colour comes from the
 #                     table) + flying bolt glow (deathcoil_missile.m2): main #8A3CFF, core #D6BCFF
 #   Drain Life (#23)  channeled beam glow (lifedrain_missile.m2, or the ribbonne1 fixed-function ribbon),
@@ -65,6 +66,12 @@ jobs:
           grep -n "deathcoil_missile.m2" comfyatmosphere/src/spelllight.cpp
           grep -n "lifedrain_missile.m2" comfyatmosphere/src/spelllight.cpp
           grep -n "ribbonne1" comfyatmosphere/src/spelllight.cpp
+          grep -n "shockwave10" comfyatmosphere/src/spelllight.cpp
+          grep -n "kNearPlayer" comfyatmosphere/src/spelllight.cpp
+          grep -n "kAfterFire" comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellTexStats" comfyatmosphere/src/spelllight.cpp
+          grep -n "spelllight: 30 s" comfyatmosphere/src/spelllight.cpp
+          grep -n "spelllight: draw" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
