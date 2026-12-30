@@ -132,6 +132,10 @@
 //   (blue over green, red over green) = Drain Soul, blue (blue over green, green over red) = Drain Mana,
 //   red = Health Funnel; the tint is logged with the draw log. A Beam_Purple draw during a warlock
 //   channel takes the same tint-chosen drain (Drain Soul in the table).
+//   The test log showed the beam's FVF is XYZ|NORMAL|TEX1 (no vertex colour), the texture factor white
+//   and stage 0 = texture x current: the colour is the fixed-function material (D3DRS_LIGHTING with
+//   D3DMATERIAL9 diffuse/emissive), which DrawTint now reads too (and the log names the lighting state,
+//   material, stage 1 state and stage 1 texture).
 //
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
@@ -643,11 +647,14 @@ namespace
     // spell: Drain Life green, Drain Soul purple. Returns false when the draw has neither a vertex colour
     // nor a texture factor (rgb stays white).
     bool DrawTint(IDirect3DDevice9* dev, UINT first, UINT nv, const void* up, UINT upStride, float rgb[3],
-                  unsigned* outFvf, unsigned* outTf)
+                  unsigned* outFvf, unsigned* outTf, float* outMat)
     {
         rgb[0] = rgb[1] = rgb[2] = 1.0f;
         if (outFvf) *outFvf = 0;
         if (outTf) *outTf = 0;
+        if (outMat)
+            for (int i = 0; i < 7; ++i)
+                outMat[i] = 0.0f;
         if (!dev || !nv)
             return false;
         auto* d = dev->lpVtbl;
@@ -723,6 +730,40 @@ namespace
                 if (locked && vb) vb->lpVtbl->Unlock(vb);
                 if (vb) vb->lpVtbl->Release(vb);
             }
+        }
+        // v14b: the beam has no vertex colour and a white texture factor; the colour is the fixed-function
+        // material (lighting on, D3DMATERIAL9 emissive or diffuse) that the client sets for the spell.
+        DWORD lighting = 0;
+        d->GetRenderState(dev, D3DRS_LIGHTING, &lighting);
+        D3DMATERIAL9 mat = {};
+        const bool haveMat = SUCCEEDED(d->GetMaterial(dev, &mat));
+        bool haveMatCol = false;
+        float mr = 1.0f, mg = 1.0f, mb = 1.0f;
+        if (lighting && haveMat)
+        {
+            const float er = mat.Emissive.r, eg = mat.Emissive.g, eb = mat.Emissive.b;
+            const float dr = mat.Diffuse.r, dg = mat.Diffuse.g, db = mat.Diffuse.b;
+            if (er + eg + eb > 0.002f)
+            {
+                mr = er; mg = eg; mb = eb; haveMatCol = true;
+            }
+            else if (dr + dg + db > 0.002f && (fabsf(dr - 1.0f) + fabsf(dg - 1.0f) + fabsf(db - 1.0f)) > 0.002f)
+            {
+                mr = dr; mg = dg; mb = db; haveMatCol = true;
+            }
+        }
+        if (outMat)
+        {
+            outMat[0] = mat.Diffuse.r; outMat[1] = mat.Diffuse.g; outMat[2] = mat.Diffuse.b;
+            outMat[3] = mat.Emissive.r; outMat[4] = mat.Emissive.g; outMat[5] = mat.Emissive.b;
+            outMat[6] = lighting ? 1.0f : 0.0f;
+        }
+        if (haveMatCol)
+        {
+            rgb[0] = mr;
+            rgb[1] = mg;
+            rgb[2] = mb;
+            return true;
         }
         rgb[0] = (haveCol ? r : 1.0f) * tr;
         rgb[1] = (haveCol ? g : 1.0f) * tg;
@@ -1158,9 +1199,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (!tintTried)
         {
             tintTried = true;
-            float rgb[3];
+            float rgb[3], mat[7] = {};
             unsigned fvf = 0, tf = 0;
-            const bool got = DrawTint(dev, first, nv, up, upStride, rgb, &fvf, &tf);
+            const bool got = DrawTint(dev, first, nv, up, upStride, rgb, &fvf, &tf, mat);
             if (got)
             {
                 const float r = rgb[0], g = rgb[1], b = rgb[2];
@@ -1183,9 +1224,16 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                     d->GetTextureStageState(dev, 0, D3DTSS_COLORARG1, &a1);
                     d->GetTextureStageState(dev, 0, D3DTSS_COLORARG2, &a2);
                     d->GetTextureStageState(dev, 0, D3DTSS_COLOROP, &op);
-                    Log("spelllight: beam tint %.2f %.2f %.2f (fvf 0x%X, tf 0x%08X, stage %u/%u/%u) -> %s",
+                    DWORD b1 = 0, b2 = 0, bop = 0;
+                    d->GetTextureStageState(dev, 1, D3DTSS_COLORARG1, &b1);
+                    d->GetTextureStageState(dev, 1, D3DTSS_COLORARG2, &b2);
+                    d->GetTextureStageState(dev, 1, D3DTSS_COLOROP, &bop);
+                    Log("spelllight: beam tint %.2f %.2f %.2f (fvf 0x%X, tf 0x%08X, stage %u/%u/%u, stage1 %u/%u/%u, "
+                        "lit %u, mat d %.2f %.2f %.2f e %.2f %.2f %.2f) -> %s",
                         rgb[0], rgb[1], rgb[2], fvf, tf, static_cast<unsigned>(a1), static_cast<unsigned>(a2),
-                        static_cast<unsigned>(op), kSpells[drainSpell].name);
+                        static_cast<unsigned>(op), static_cast<unsigned>(b1), static_cast<unsigned>(b2),
+                        static_cast<unsigned>(bop), mat[6] > 0.5f ? 1u : 0u, mat[0], mat[1], mat[2], mat[3], mat[4],
+                        mat[5], kSpells[drainSpell].name);
                 }
             }
         }
