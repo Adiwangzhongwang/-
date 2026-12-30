@@ -16,6 +16,8 @@ name: build-comfyatmosphere-spellabove
 # Dials: [spelllight] enabled / intensity / hand / missile / beam / surface / reach / log.
 # Other spells follow on the same logic once these two are confirmed in game.
 #
+# v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
+# impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
 # whether or not the player is casting (OwnCastOk / RuleSpell; no checkbox).
 # v11 (2026-12-31): the per-draw hook is gated per frame (g_watch: only while the player casts/channels a
@@ -154,6 +156,13 @@ jobs:
           grep -n "not the player's cast" comfyatmosphere/src/spelllight.cpp
           ! grep -n "comfySpellLightOthers" comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           ! grep -n "blockOthers" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/cvars.cpp comfyatmosphere/src/spelllight.cpp comfyatmosphere/comfyatmos.ini
+          # v13: fire-trail lingering fire (fireball impact burst) dropped.
+          grep -n "v13 (2026-12-31)" comfyatmosphere/src/spelllight.cpp
+          grep -n "kStillAfter" comfyatmosphere/src/spelllight.cpp
+          grep -n "kLingerRadius" comfyatmosphere/src/spelllight.cpp
+          grep -n "kLingerLife" comfyatmosphere/src/spelllight.cpp
+          grep -n "lingering fire" comfyatmosphere/src/spelllight.cpp
+          grep -n "L->lt" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
