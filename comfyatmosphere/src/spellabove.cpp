@@ -544,7 +544,11 @@ namespace
         if (!vb || !verts || stride < 12)
             return -1;
         const unsigned long long key = VbObjectKey(vb);
-        auto it = g_vbGeo.find(key);
+        // One entry per (buffer, vertex count): a buffer drawn at several vertex counts (the login scene's
+        // models share one, and a fixed-function buffer has a count per draw) used to miss the single-entry
+        // cache every time and lock the buffer again each draw, which cost the game its frame rate (v2).
+        const unsigned long long ck = key * 1099511628211ULL ^ static_cast<unsigned long long>(verts);
+        auto it = g_vbGeo.find(ck);
         if (it != g_vbGeo.end() && it->second.verts == verts)
             return it->second.geo;
         void* p = nullptr;
@@ -569,7 +573,7 @@ namespace
         const int geo = SpellGeoFind(h, verts);
         if (g_vbGeo.size() > 8000)
             g_vbGeo.clear();
-        g_vbGeo[key] = { h, verts, geo };
+        g_vbGeo[ck] = { h, verts, geo };
         if (geo >= 0 && geo < 1024 && !g_geoLogged[geo])
         {
             g_geoLogged[geo] = true;
