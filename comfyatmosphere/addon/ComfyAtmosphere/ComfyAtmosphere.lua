@@ -46,7 +46,6 @@ COMFYATMOSPHERE_SPELL_LIGHT    = "技能光照";
 COMFYATMOSPHERE_SPELL_LIGHT_GLOW = "技能光照强度";
 COMFYATMOSPHERE_SPELL_LIGHT_SURFACE = "技能光照地面亮度";
 COMFYATMOSPHERE_SPELL_LIGHT_REACH = "技能光照距离";
-COMFYATMOSPHERE_SPELL_LIGHT_DAY = "技能光照白天阈值";
 COMFYATMOSPHERE_SUN_SHADOWS    = "太阳阴影";
 COMFYATMOSPHERE_SUN_SHADOW_STRENGTH = "太阳阴影强度";
 COMFYATMOSPHERE_SHADOWS_NIGHT  = "夜间阴影";
@@ -539,61 +538,50 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
-		-- Spell lights (spelllight.cpp): the "技能光照" checkbox. A night effect: the lights fade out by day.
+		-- Spell lights (spelllight.cpp, v8): the "技能光照" checkbox. Off: no spell light at all, exactly as
+		-- without the DLL's spelllight code. A night effect: by day the lights are off whatever this says.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT",
-		desc = "夜间施法时，手部与飞行中的法术发射物发出与技能颜色相符的光晕，并照亮周围的地面。白天自动淡出。",
+		desc = "勾选后，夜间施法时手部、飞行中的法术发射物，以及连接施法者与目标的光束，会发出与技能颜色相符的光晕，并照亮周围的地面。取消勾选则完全不生效（与未装技能光照时一致）；白天也不生效。",
 		type = "checkbutton",
 		cvar = "comfySpellLight",
 	},
 	{
-		-- Spell lights (spelllight.cpp): [spellabove] lightGlow as a percentage, the brightness of the glow
-		-- in the air around the orb. Only usable while "技能光照" is ticked.
+		-- Spell lights (spelllight.cpp, v8): [spelllight] intensity, percent: the brightness of every spell
+		-- light in the air. Only usable while "技能光照" is ticked.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT_GLOW",
-		desc = "技能光晕在空中的亮度（百分比）。只在勾选“技能光照”后可以调整。",
+		desc = "技能光晕在空中的亮度（百分比，100 为默认）。只在勾选“技能光照”后可以调整。",
 		type = "slider",
 		cvar = "comfySpellLightGlow",
 		dependency = { "comfySpellLight", "1" },
 		minval = 0,
-		maxval = 100,
-		step = 1,
+		maxval = 300,
+		step = 5,
 		numberLabels = 1,
 	},
 	{
-		-- [spellabove] lightSurface as a percentage: the brightness of the light on the ground, walls and
-		-- models near the orb.
+		-- Spell lights (spelllight.cpp, v8): [spelllight] surface, percent: the brightness of the light on the
+		-- ground, walls and models near the effect.
 		name = "COMFYATMOSPHERE_SPELL_LIGHT_SURFACE",
-		desc = "技能光照亮周围地面、墙壁和模型的亮度（百分比）。只在勾选“技能光照”后可以调整。",
+		desc = "技能光照亮周围地面、墙壁和模型的亮度（百分比，100 为默认，初始 70）。只在勾选“技能光照”后可以调整。",
 		type = "slider",
 		cvar = "comfySpellLightSurface",
 		dependency = { "comfySpellLight", "1" },
 		minval = 0,
-		maxval = 100,
-		step = 1,
+		maxval = 300,
+		step = 5,
 		numberLabels = 1,
 	},
 	{
-		-- [spellabove] lightReach in yards: how far a spell's light reaches (0 = each spell's own).
+		-- Spell lights (spelllight.cpp, v8): [spelllight] reach, percent: how far every spell light reaches
+		-- (100 = the reach each part was tuned with).
 		name = "COMFYATMOSPHERE_SPELL_LIGHT_REACH",
-		desc = "技能光照能照到的距离（码）。0 表示使用每个技能自带的距离。",
+		desc = "技能光照的照射距离（百分比，100 为默认）。",
 		type = "slider",
 		cvar = "comfySpellLightReach",
 		dependency = { "comfySpellLight", "1" },
-		minval = 0,
-		maxval = 30,
-		step = 1,
-		numberLabels = 1,
-	},
-	{
-		-- [spellabove] lightDayFull as a percentage of [lamps] day ("Lamps by Day"): the daytime lamp level
-		-- at which a spell's light is at full strength; below it the light dims and shrinks by day.
-		name = "COMFYATMOSPHERE_SPELL_LIGHT_DAY",
-		desc = "白天技能光照的阈值（占“白天灯光”的百分比）：白天灯光低于它时技能光照随白天变暗变小，高于它保持全亮。",
-		type = "slider",
-		cvar = "comfySpellLightDayFull",
-		dependency = { "comfySpellLight", "1" },
-		minval = 1,
-		maxval = 100,
-		step = 1,
+		minval = 25,
+		maxval = 400,
+		step = 5,
 		numberLabels = 1,
 	},
 	{
@@ -2402,7 +2390,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "灯光", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLanternLight", "comfyTorchLight",
-	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach", "comfySpellLightDayFull", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	             "comfyIndoorLamps", "comfyLampsDay", "comfySpellLight", "comfySpellLightGlow", "comfySpellLightSurface", "comfySpellLightReach", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "阴影", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
@@ -3508,6 +3496,31 @@ local function MinimapButtonBuild()
 
 	MinimapButtonPlace();
 end
+
+-- 技能光照 (spelllight v8): tell comfyatmos.dll which spell the local player is casting or channeling, through
+-- the CVar comfyCast. The DLL logs each change ("--- player cast: <name> ---") and uses the name to tell apart
+-- spells that share one hand texture (fire hand: Fireball / Pyroblast / Soul Fire; shockwave10: Shadow Bolt /
+-- Frostbolt) and the SoulBeam beam (Drain Life / Drain Soul). SPELLCAST_START: arg1 = spell name;
+-- SPELLCAST_CHANNEL_START: arg2 = spell name (Interface\FrameXML\CastingBarFrame.lua).
+local castFrame = CreateFrame("Frame");
+castFrame:RegisterEvent("SPELLCAST_START");
+castFrame:RegisterEvent("SPELLCAST_STOP");
+castFrame:RegisterEvent("SPELLCAST_FAILED");
+castFrame:RegisterEvent("SPELLCAST_INTERRUPTED");
+castFrame:RegisterEvent("SPELLCAST_CHANNEL_START");
+castFrame:RegisterEvent("SPELLCAST_CHANNEL_STOP");
+castFrame:SetScript("OnEvent", function()
+	if not HasCVar("comfyCast") then
+		return;
+	end
+	if event == "SPELLCAST_START" then
+		SetCVar("comfyCast", arg1 or "");
+	elseif event == "SPELLCAST_CHANNEL_START" then
+		SetCVar("comfyCast", arg2 or "");
+	else
+		SetCVar("comfyCast", "");
+	end
+end);
 
 local frame = CreateFrame("Frame");
 frame:RegisterEvent("VARIABLES_LOADED");
