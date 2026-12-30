@@ -128,8 +128,10 @@
 //   Life and Drain Soul with the same beam texture (SoulBeam, hash 0x3AEF) and tints it per spell in the
 //   draw (the vertex colour and/or D3DRS_TEXTUREFACTOR); the addon only sends "channel:warlock" for both.
 //   The rule resolved every warlock channel to Drain Life (green). Now DrawTint reads the draw's tint and
-//   a SoulBeam draw during a warlock channel is Drain Soul when its tint is blue/purple (blue > green),
-//   otherwise Drain Life (green >= blue); the tint is logged with the draw log.
+//   a SoulBeam draw during a warlock channel takes its spell from the hue: green = Drain Life, purple
+//   (blue over green, red over green) = Drain Soul, blue (blue over green, green over red) = Drain Mana,
+//   red = Health Funnel; the tint is logged with the draw log. A Beam_Purple draw during a warlock
+//   channel takes the same tint-chosen drain (Drain Soul in the table).
 //
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
@@ -744,7 +746,7 @@ namespace
         if (R.flags & kDrainGlow)
             return cs == kDrainSoul ? kDrainSoul : cs == kChannelWarlock ? drain : kDrainLife;
         if (R.flags & kPurpleBeam)
-            return cs == kMindFlay ? kMindFlay : kDrainSoul;
+            return cs == kMindFlay ? kMindFlay : cs == kChannelWarlock ? drain : kDrainSoul;
         if (R.flags & kManaBeam)
             return kDrainMana;
         if (R.flags & kRedBeam)
@@ -1146,9 +1148,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             castNow = CastSpell();
         return castNow;
     };
-    // v14: the warlock's drains share one beam texture (SoulBeam) and the game tints it per spell (Drain
-    // Life green, Drain Soul purple): read the draw's tint once when a warlock channel is being resolved.
-    // Blue over green = Drain Soul, otherwise Drain Life. The tint is logged with the draw log.
+    // v14: the warlock's drains share one beam texture (SoulBeam) and the game tints it per spell: Drain
+    // Life green, Drain Soul purple, Drain Mana blue, Health Funnel red. Read the draw's tint once when a
+    // warlock channel is being resolved and take the spell from its hue; the tint is logged.
     int drainSpell = kDrainLife;
     bool tintTried = false;
     auto drainByTint = [&]() -> int
@@ -1160,7 +1162,17 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             unsigned fvf = 0, tf = 0;
             const bool got = DrawTint(dev, first, nv, up, upStride, rgb, &fvf, &tf);
             if (got)
-                drainSpell = rgb[2] > rgb[1] ? kDrainSoul : kDrainLife;
+            {
+                const float r = rgb[0], g = rgb[1], b = rgb[2];
+                if (g >= b && g >= r)
+                    drainSpell = kDrainLife;      // green
+                else if (b >= g)
+                    drainSpell = r > g ? kDrainSoul : kDrainMana;   // purple / blue
+                else if (r > g && r > b)
+                    drainSpell = kHealthFunnel;   // red
+                else
+                    drainSpell = kDrainLife;
+            }
             if (g_cfg.spelllight.log)
             {
                 static double lastTintLog = 0.0;
@@ -1173,7 +1185,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                     d->GetTextureStageState(dev, 0, D3DTSS_COLOROP, &op);
                     Log("spelllight: beam tint %.2f %.2f %.2f (fvf 0x%X, tf 0x%08X, stage %u/%u/%u) -> %s",
                         rgb[0], rgb[1], rgb[2], fvf, tf, static_cast<unsigned>(a1), static_cast<unsigned>(a2),
-                        static_cast<unsigned>(op), drainSpell == kDrainSoul ? "Drain Soul" : "Drain Life");
+                        static_cast<unsigned>(op), kSpells[drainSpell].name);
                 }
             }
         }
