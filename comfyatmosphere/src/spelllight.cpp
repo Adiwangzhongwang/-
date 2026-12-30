@@ -113,6 +113,17 @@
 //   spell or a light is still alive, so another unit's spell draws are never inspected (no option for it:
 //   the earlier "屏蔽他人技能" checkbox was removed at the owner's request).
 //
+// v13 (2026-12-31): the fireball missile light stuck on the target. The HD fireball's impact burst at the
+//   target draws the same fire particles (kFireTrail) as the flying missile; it expands and lingers for a
+//   second or two, so the old per-spot static filter never dropped it: the missile light stayed on the
+//   target and the next cast's missile shared its slot, the light splitting from the missile. Now a
+//   kFireTrail missile slot follows the frame's mean fire position (Live fx/fy/fz): while the missile
+//   flies that mean moves; when it stays within kStillRadius for kStillAfter seconds the fire is a
+//   lingering one (the impact burst), the spot becomes a linger spot (kLingerRadius, kLingerLife) and
+//   every fire draw near it is dropped (counted in static drops), so the light fades out at the impact
+//   and the next missile's draws, away from the spot, start a new flight. Also the 0.5 s match log
+//   names the draw's texture.
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -221,6 +232,11 @@ namespace
     constexpr float    kBeamNearRadius = 8.0f;
     constexpr float    kMissileRadius = 50.0f;  // v10: a missile-role light farther than this is not the player's
     constexpr double   kStaticAfter  = 0.40;    // v10: seconds a fire particle must stay at one spot to be a brazier
+    // v13: a fire-trail missile light that stays put is a lingering fire (the fireball's impact burst).
+    constexpr double   kStillAfter   = 0.22;    // seconds its mean must stay within kStillRadius to be one
+    constexpr float    kStillRadius  = 2.0f;    // yards
+    constexpr float    kLingerRadius = 6.0f;    // yards around a lingering fire whose fire draws are dropped
+    constexpr double   kLingerLife   = 0.50;    // seconds a linger spot lives without a fire draw near it
     constexpr float    kStaticRadius = 1.0f;    // v10: yards around that spot
     constexpr int      kMaxStatic    = 8;       // v10: spots remembered per light
 
@@ -444,6 +460,17 @@ namespace
         struct StaticSpot { float x, y, z; double first, last; };
         StaticSpot spots[kMaxStatic];
         int      nSpots = 0;
+        // v13: fire-trail missile motion (kFireTrail, missile role): the frame's accepted fire draws are
+        // averaged (fx/fy/fz, fn) and checked next frame; an anchor (ax/ay/az, at) follows the mean while
+        // the missile flies; if the mean stays within kStillRadius of it for kStillAfter seconds the fire
+        // is a lingering one: the anchor becomes a linger spot (lx/ly/lz, live while lt > 0) and fire
+        // draws near it are dropped until it has not been seen for kLingerLife seconds.
+        float    fx = 0.0f, fy = 0.0f, fz = 0.0f;
+        int      fn = 0;
+        float    ax = 0.0f, ay = 0.0f, az = 0.0f;
+        double   at = 0.0;
+        float    lx = 0.0f, ly = 0.0f, lz = 0.0f;
+        double   lt = 0.0;
     };
     Live g_live[kMaxSlots];
     unsigned g_frameNo = 0;
@@ -1202,8 +1229,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (now - lastLog > 0.5)
         {
             lastLog = now;
-            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f), %.1f yd from the player%s",
-                S.name, roleName, nv, np, cx, cy, cz, distPlayer, viewSpace ? " (view space)" : "");
+            Log("spelllight: %s %s (tex %s): %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f), %.1f yd from the player%s",
+                S.name, roleName, ti >= 0 ? SpellTexName(ti) : "-", nv, np, cx, cy, cz, distPlayer,
+                viewSpace ? " (view space)" : "");
         }
     }
     if (!haveCam)
@@ -1290,9 +1318,21 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         }
         // v10: the HD fireball / pyroblast missile is drawn as fire particles; the same textures are drawn
         // by every brazier and campfire. A spot that stays put for kStaticAfter seconds is a world fire.
+        // v13: a fire-trail missile draw near a lingering fire (the fireball's impact burst, found in
+        // SpellLightFrameBegin) is dropped too, and keeps the linger spot alive while it burns.
         if (R.flags & kFireTrail)
         {
             const float wp[3] = { wx, wy, wz };
+            if (role == kMissile && L->lt > 0.0)
+            {
+                const float dx = wx - L->lx, dy = wy - L->ly, dz = wz - L->lz;
+                if (dx * dx + dy * dy + dz * dz <= kLingerRadius * kLingerRadius)
+                {
+                    L->lt = now;
+                    ++g_nStaticDrop;
+                    return;
+                }
+            }
             if (FireSpotStatic(L, wp, now))
             {
                 ++g_nStaticDrop;
@@ -1306,6 +1346,13 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         L->sy += wy;
         L->sz += wz;
         ++L->sn;
+        if (role == kMissile && (R.flags & kFireTrail))
+        {
+            L->fx += wx;
+            L->fy += wy;
+            L->fz += wz;
+            ++L->fn;
+        }
         if (R.flags & kCore)
         {
             L->csx += cx + cam[0];
@@ -1479,8 +1526,66 @@ void SpellLightFrameBegin()
         }
     }
     for (Live& L : g_live)
-        if (L.used && (night <= 0.0f || now - L.seen >= kFadeOut + 0.3))
-            L.used = false;
+        if (L.used && (night <= 0.0f || (now - L.seen >= kFadeOut + 0.3 && !(L.lt > 0.0 && now - L.lt <= kLingerLife))))
+            L.used = false;   // v13: a slot whose lingering fire is still burning keeps its linger spot
+
+    // v13: the fire-trail missile light's motion: last frame's accepted fire draws (fx/fy/fz, fn) were
+    // averaged in SpellLightNoteDraw. While the missile flies that mean moves and the anchor follows it;
+    // when it stays within kStillRadius of the anchor for kStillAfter seconds the fire is a lingering one
+    // (the fireball's impact burst at the target): the anchor becomes a linger spot and its draws are
+    // dropped (SpellLightNoteDraw), so the light fades at the impact instead of sticking there.
+    if (g_cfg.spelllight.enabled)
+    {
+        for (Live& L : g_live)
+        {
+            if (!L.used)
+                continue;
+            if (L.fn > 0)
+            {
+                const float mx = L.fx / L.fn, my = L.fy / L.fn, mz = L.fz / L.fn;
+                L.fx = L.fy = L.fz = 0.0f;
+                L.fn = 0;
+                if (L.at > 0.0)
+                {
+                    const float dx = mx - L.ax, dy = my - L.ay, dz = mz - L.az;
+                    if (dx * dx + dy * dy + dz * dz <= kStillRadius * kStillRadius)
+                    {
+                        if (L.lt <= 0.0 && now - L.at >= kStillAfter)
+                        {
+                            L.lt = now;
+                            L.lx = L.ax;
+                            L.ly = L.ay;
+                            L.lz = L.az;
+                            if (g_cfg.spelllight.log)
+                                Log("spelllight: %s %s fire stays put for %.2f s: a lingering fire (impact burst), its draws near the spot are dropped",
+                                    kSpells[L.spell].name, L.role == kMissile ? "missile" : "hand", now - L.at);
+                        }
+                    }
+                    else
+                    {
+                        L.ax = mx;
+                        L.ay = my;
+                        L.az = mz;
+                        L.at = now;
+                    }
+                }
+                else
+                {
+                    L.ax = mx;
+                    L.ay = my;
+                    L.az = mz;
+                    L.at = now;
+                }
+            }
+            if (L.lt > 0.0 && now - L.lt > kLingerLife)
+            {
+                L.lt = 0.0;
+                L.at = 0.0;
+            }
+            if (L.at > 0.0 && now - L.seen > 1.0)
+                L.at = 0.0;   // the slot has been dark for a second: forget the anchor
+        }
+    }
 
     // v11: the per-draw hook's gate, once a frame: at night, while the player is casting or channeling a spell
     // we know (comfyCast, with the kCastGrace after the client clears it) or a light is still alive. CastSpell
