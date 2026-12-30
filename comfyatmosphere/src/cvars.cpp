@@ -114,7 +114,7 @@ namespace
                 kNightKeepSpells,
                 // Spell lights (spelllight v8, 2026-12-31): the "技能光照" checkbox and its three sliders in
                 // the 灯光 page: [spelllight] enabled / intensity / surface / reach.
-                kSpellLight, kSpellLightGlow, kSpellLightSurface, kSpellLightReach,
+                kSpellLight, kSpellLightOthers, kSpellLightGlow, kSpellLightSurface, kSpellLightReach,
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -303,6 +303,7 @@ namespace
         "comfyNightKeepSpells",
         // Spell lights (spelllight v8): [spelllight] enabled (checkbox), intensity / surface / reach (percent).
         "comfySpellLight",
+        "comfySpellLightOthers",
         "comfySpellLightGlow",
         "comfySpellLightSurface",
         "comfySpellLightReach",
@@ -617,6 +618,7 @@ namespace
         case kNightKeepSpells:   snprintf(out, cap, "%.0f", s.night.keepSpells); break;   // percent already
         // Spell lights (spelllight v8): the ini's [spelllight] values, so the panel starts where the ini is.
         case kSpellLight:        snprintf(out, cap, "%d", s.spelllight.enabled ? 1 : 0); break;
+        case kSpellLightOthers:  snprintf(out, cap, "%d", s.spelllight.blockOthers ? 1 : 0); break;
         case kSpellLightGlow:    snprintf(out, cap, "%.0f", s.spelllight.intensity); break;   // percent
         case kSpellLightSurface: snprintf(out, cap, "%.0f", s.spelllight.surface); break;     // percent
         case kSpellLightReach:   snprintf(out, cap, "%.0f", s.spelllight.reach); break;       // percent
@@ -751,6 +753,7 @@ namespace
         // Spell lights (spelllight v8): the checkbox is [spelllight] enabled; the sliders are intensity,
         // surface and reach in percent. Off: spelllight.cpp returns at once (the game as without it).
         if (c[kSpellLight].seen)        s.spelllight.enabled = c[kSpellLight].value != 0.0f;
+        if (c[kSpellLightOthers].seen)  s.spelllight.blockOthers = c[kSpellLightOthers].value != 0.0f;
         if (c[kSpellLightGlow].seen)    s.spelllight.intensity = Clamp(c[kSpellLightGlow].value, 0.0f, 300.0f);
         if (c[kSpellLightSurface].seen) s.spelllight.surface = Clamp(c[kSpellLightSurface].value, 0.0f, 300.0f);
         if (c[kSpellLightReach].seen)   s.spelllight.reach = Clamp(c[kSpellLightReach].value, 25.0f, 400.0f);
