@@ -137,6 +137,15 @@
 //   D3DMATERIAL9 diffuse/emissive), which DrawTint now reads too (and the log names the lighting state,
 //   material, stage 1 state and stage 1 texture).
 //
+// v15 (2026-12-31): the v14 test log showed the beam draw itself is identical for every drain (white
+//   material, white texture factor, no vertex colour, stage 0 texture x current): the colour is the
+//   picture in the beam texture (SoulBeam is green, Beam_Purple is purple). This client keeps one
+//   texture object for the beam pictures of the same size and format (both 256x64 DXT1) and writes the
+//   new picture into it; the spelltex cache keyed on the object kept the first picture's fingerprint,
+//   so the first drain cast decided every later drain's rule (and its light colour). NoteDraw now
+//   re-hashes a 256x64 DXT1 texture (SpellTexRecheck, 0.25 s per object) before the rules read its
+//   fingerprint, and a Beam_Purple draw during a warlock channel is always Drain Soul (kPurpleBeam).
+//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -787,7 +796,7 @@ namespace
         if (R.flags & kDrainGlow)
             return cs == kDrainSoul ? kDrainSoul : cs == kChannelWarlock ? drain : kDrainLife;
         if (R.flags & kPurpleBeam)
-            return cs == kMindFlay ? kMindFlay : cs == kChannelWarlock ? drain : kDrainSoul;
+            return cs == kMindFlay ? kMindFlay : kDrainSoul;
         if (R.flags & kManaBeam)
             return kDrainMana;
         if (R.flags & kRedBeam)
@@ -999,7 +1008,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     IDirect3DBaseTexture9* tex = nullptr;
     if (FAILED(d->GetTexture(dev, 0, &tex)))
         tex = nullptr;
-    const int ti = tex ? SpellTexIndex(tex) : -1;
+    int ti = tex ? SpellTexIndex(tex) : -1;
     UINT tw = 0, th = 0;
     unsigned fmt = 0;
     if (tex)
@@ -1063,7 +1072,23 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
 
     // Which rules fit this draw. A texture outside the spelltex table is identified by its top-mip
     // fingerprint (SpellTexIndex has just read it, so the fingerprint is already cached).
-    const unsigned long long fp = (tex && ti < 0) ? SpellTexFingerprint(tex) : 0ULL;
+    unsigned long long fp = (tex && ti < 0) ? SpellTexFingerprint(tex) : 0ULL;
+    // v15: the client keeps one texture object for the beam pictures of the same size and format
+    // (SoulBeam and Beam_Purple are both 256x64 DXT1) and writes the new picture into it, so the cached
+    // fingerprint stayed on the first drain's picture and every later drain matched the first drain's
+    // rule. Re-hash a beam-sized texture (SpellTexRecheck throttles to 0.25 s per object) before the
+    // rules read its fingerprint.
+    if (tex && tw == 256 && th == 64 && fmt == static_cast<unsigned>(D3DFMT_DXT1))
+    {
+        const int before = ti;
+        SpellTexRecheck(tex);
+        ti = SpellTexIndex(tex);
+        const unsigned long long fpNow = ti < 0 ? SpellTexFingerprint(tex) : 0ULL;
+        if (g_cfg.spelllight.log && fpNow != fp)
+            Log("spelllight: beam texture re-hashed: hash 0x%016llX -> 0x%016llX (spelltex %d -> %d)", fp, fpNow,
+                before, ti);
+        fp = fpNow;
+    }
     int cand[kRuleCount];
     int nc = 0;
     for (int r = 0; r < kRuleCount; ++r)
