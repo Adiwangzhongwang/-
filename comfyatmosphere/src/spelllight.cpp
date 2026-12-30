@@ -1,99 +1,58 @@
-// spelllight: 3D lights for spell effects (v2: Shadow Bolt, Drain Life).
+// spelllight: 3D lights for spell effects (v8: all 15 approved spells, in-game switch, night only).
 //
 // The client draws a spell effect as ordinary additive world draws: fixed-function particles and ribbons
 // (a texture from spelltex.cpp's table), and M2 spell views (a model from spellgeo.cpp's table, drawn with
 // a vertex shader). This file watches the world's additive draws in the draw hooks (comfyatmos.cpp,
-// SpellLightNoteDraw), recognises the effects of a small table of rules by texture name or model geometry,
-// reads a few of the draw's vertices and turns them into world positions (lamps.cpp's LampDrawPoints, the
-// same transform the lamp tracker uses), and keeps one live light per spell and part:
+// SpellLightNoteDraw), recognises the effects of a table of rules by texture name, texture fingerprint or
+// model geometry, reads a few of the draw's vertices and turns them into world positions (lamps.cpp's
+// LampDrawPoints, the same transform the lamp tracker uses), and keeps one live light per spell and part:
 //
-//   hand      the caster's hand during the cast (the precast hand particles / model): one light, at their centre
-//   missile   the flying projectile: one light, following its centre frame by frame
+//   hand      the caster's hand during the cast (the precast / cast hand particles or model): one light
+//   missile   the flying projectile: one light, following its centre (or the trail's leading end) frame by frame
 //   beam      a channel beam between caster and target: the two farthest vertices are its ends, and
 //             SpellLightGather places several lights along the segment between them
 //
-// v2 (2026-12-31): v1 matched nothing in the owner's test, and said nothing about why. v2:
-//   - adds [spelllight] log = 1: every additive draw is fingerprinted once (kind, vertex count, shader or not,
-//     texture size/format and spelltex index, vertex buffer size/stride and spellgeo name, blend states) with
-//     the reason it did not match, and a 30 s stats line (draws, matches, tex index calls/locks/fails/skips,
-//     vertex buffer hashes, live lights, lights gathered).
-//   - the additive gate no longer requires ZWRITE off (the client may write depth); it logs what it saw.
-//   - geometry is hashed for every vertex buffer draw, shader or fixed-function, with the buffer's vertex
-//     count and (when the draw starts at vertex 0) the draw's vertex count.
-//   - a matched rule is logged before its vertices and camera are read, and a read failure is logged too.
-//   - matched draws of one frame are combined: the hand / missile light sits at the mean centre of all of
-//     them, the beam's ends are the farthest pair over the whole frame (so a ribbon drawn in pieces still
-//     gives one beam).
-//   - fixed-function particles drawn through DrawIndexedPrimitiveUP are read from vertex 0 (v1 offset the
-//     vertices by the minimum index).
+// v1..v7 (2026-12-30/31) built and tested this on Shadow Bolt (#6) and Drain Life (#23): the log-driven
+// rules for this client's HD effects (texture fingerprints outside spelltex's table, view-space ribbons,
+// whole trail ribbons read with kMaxPts 256, the bolt's own kCore draw fixing the missile light's place,
+// one tenth brightness for the beam's several lights and the same strength for hand and missile).
 //
-// v4 (2026-12-31): the v3 log showed that this client draws Shadow Bolt and Drain Life with its own HD
-// textures and models, none of which is in spelltex/spellgeo (the baked tables come from the files, the live
-// vertex data and the patch textures differ). The v3 draw log named them by their top-mip fingerprint:
-//   Shadow Bolt  a 98-vertex skinned mesh (skull / purple_glow / blue_glow2 / runefrost), purple_glow2
-//                ribbons (4..144 vertices), a 32x32 texture 0xFB45... on a 48-vertex mesh
-//   Drain Life   a fixed-function ribbon (6..26 vertices) with a 256x64 texture 0x3AEF..., a 128x128 glow
-//                0x20EE... at its ends
-// so rules can now name a texture outside the table by its fingerprint hash (SpellTexFingerprint), and a
-// rule with kRoleByPlayer is the casting hand while its centre is within kHandRadius yards of the player and
-// the flying bolt once it is away (the same model serves both). The table-named rules stay for other clients.
-// The 30 s stats line now tallies Shadow Bolt hand / missile and Drain Life beam.
-//
-// v5 (2026-12-31): the v4 test lit the bolt only at the instant it left the hand, lit a purple orb over a
-// Feared target's head, and missed the casting hand and the Drain Life beam. The v4 log showed why:
-//   - the client's ribbon renderer draws its vertices in VIEW space with an identity world matrix (the hand
-//     swirl came out 80 yards up in the sky, the beam 75 yards past the player); v4 took those numbers for
-//     world positions, so the hand light was never at the hand, the beam light was nowhere near the beam, and
-//     the missile light (the mean of its draws) was dragged away by the misplaced swirl once the bolt left
-//     the 3-yard hand radius. Fixed-function draws with an identity world matrix are now read in view space
-//     too (LampViewToCamRel) and the reading whose nearest vertex is nearer to the player is kept.
-//   - the 98-vertex skull model (skull / purple_glow / blue_glow2 / runefrost) is Fear's skull over the
-//     feared target, not Shadow Bolt's bolt; those rules are gone. Shadow Bolt's bolt is the 48-vertex
-//     0xFB45... model (kCore), and the trail puffs (purple_glow2 in world space) no longer move the missile
-//     light off the bolt: the kCore draws fix its place when they are there.
-//
-// v6 (2026-12-31): the v5 test lit the Drain Life beam (too bright), kept the Fear fix, but the Shadow
-// Bolt hand still did not glow during the cast and the bolt's light trailed behind the bolt. The v5 log
-// and the client's own SpellVisual DBCs (Spell.dbc 686 -> SpellVisual 64 -> precast kit 114: the hand
-// model Spells\Shadow_Precast_Low_Hand.m2, whose layers are Fire1A2.blp and Shockwave10.blp) showed why:
-//   - the hand's model is drawn as two small fixed-function additive pieces with the shockwave10 texture
-//     (4 and 8 vertices) for the whole cast. The shockwave10 rule demanded kAfterFire (a fire1a2 draw in the
-//     last 0.5 s), and this client never draws fire1a2 (that layer is not additive), so the hand model
-//     never matched. The purple_glow2 4-vertex swirl that did match is drawn only about 0.2 s per cast (the
-//     release flash: 27 matches at 143 fps in the v5 log), which is why the hand was dark while casting.
-//     kAfterFire is gone; the shockwave10 rule takes 4 and 8 vertices near the player.
-//   - the bolt's trail is a purple_glow2 ribbon running from the caster to the bolt, so its mean centre sits
-//     halfway down the trail and the missile light (whose kCore bolt draw is not in every frame) trailed
-//     behind the bolt. A missile draw that is not the bolt itself now contributes its leading end, the
-//     vertex farthest from the player, which is at the bolt.
-//   - the Drain Life beam places up to 8 lights along its length and was far too bright: each beam light is
-//     now a tenth of the hand / missile light (0.026 / 0.095 of the spell colour).
-//
-// v7 (2026-12-31): the v6 test lit the casting hand (the shockwave10 hand-model rule works) and the Drain
-// Life beam brightness was right, but the hand and bolt lights were far too bright and the bolt's light
-// still lagged behind the bolt, flickering at points along its trail. The v6 log showed why: the trail
-// ribbons are 108..136 vertices long and only kMaxPts = 64 were read ("64 points read"), so the leading end
-// of a trail draw (the vertex farthest from the player) was not the bolt but a point part-way down the
-// trail; in frames where the bolt's own kCore draw was not matched the light jumped back to that point.
-//   - kMaxPts is now 256: a whole trail ribbon is read, so its leading end is the bolt's own place, and
-//     with or without the kCore draw the light sits on the bolt.
-//   - the hand / missile light is now the same strength as one Drain Life beam light (0.026 / 0.095 of the
-//     spell colour, core highlight 0.018 / 0.055): v6 still used 0.26 / 0.95, ten times too bright.
-//   - the throttled match log now also prints where the light was put ("bolt" from the kCore draw, or
-//     "trail end") and how many draws of the frame fed it, so the next log shows whether the bolt draw is
-//     in every frame.
+// v8 (2026-12-31): every approved spell, the options switch and the night gate.
+//   - kSpells now holds all 15 approved spells with the owner's colours (hex main / core highlight):
+//       1 Fireball #FF5A14/#FFD070   2 Frostbolt #66CCFF/#E0F6FF   3 Pyroblast #FF4A0A/#FFE08A
+//       4 Arcane Missiles #B45CFF/#F2DCFF   6 Shadow Bolt #8A3CFF/#D6BCFF   8 Soul Fire #FF3C00/#FFE8A0
+//      10 Death Coil #8A3CFF/#D6BCFF   14 Wrath #7EE04A/#EAFFD0   17 Lightning Bolt #7FC8FF/#F0FAFF
+//      23 Drain Life #5CFF6E/#D8FFE0   24 Drain Mana #4FA8FF/#DCF0FF   25 Drain Soul #9B4DFF/#E6D4FF
+//      26 Health Funnel #FF4040/#FFB0A0   27 Mind Flay #8A3CFF/#D6BCFF   18 Chain Lightning #7FC8FF/#F0FAFF
+//   - rules: the hand models of spellgeo.cpp's table (ice_precast_low_hand / ice_cast_low_hand, magic_
+//     precast_hand / magic_cast_hand, wrath_precast_hand, lightning_precast_low_hand / lightning_cast_hand),
+//     the fire hand's particle textures (Fire_Precast_Hand.m2 and Fire_Cast_Hand.m2 have no mesh, only
+//     emitters: flamelicksmall, genericglow2b, flare, lensflare1, shockwavewater1, yellow_glow,
+//     yellow_glow3, only within kTightRadius yards), the missile models of the table (fireball_missile_*,
+//     firebolt_missile_low, frostbolt, ice_missile_*, pyroblast_missile, arcane_missile*, deathcoil_missile,
+//     wrath_missile, lightningbolt_missile, lightningboltivus_missile), and the channel beams by the
+//     top-mip fingerprint of their SpellChainEffects textures (ManaBeam, DrainManaLightning, Beam_Red,
+//     Beam_Purple, Lightning, ShockLightning; SoulBeam was already Drain Life's).
+//   - three rule flags take the spell from the spell the player is casting / channeling (the addon writes
+//     its name into comfyCast, cvars.cpp logs it and CVarsCastName() returns it): fire hand textures pick
+//     Fireball / Pyroblast / Soul Fire; shockwave10 picks Shadow Bolt / Frostbolt; SoulBeam picks Drain
+//     Life / Drain Soul. Without a cast name they fall back to Fireball / Shadow Bolt / Drain Life.
+//   - the switch: the "技能光照" checkbox in the options' 灯光 page (comfySpellLight, cvars.cpp) is
+//     [spelllight] enabled. Off: every entry point returns at once, exactly as without this file.
+//   - night only: every entry point is gated by NightOn() = NightWeight(ClientHour()) > 0 (sun.h): 0 by
+//     day, rising at [night] dusk and falling at dawn. By day SpellLightActive() is false (lampglow.cpp
+//     does nothing for spells), SpellLightGather adds no light, and the draw hook returns at once, so the
+//     game is exactly as without this file. The light also scales by the night weight at the edges.
 //
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
 // spell's own colours: a glow colour for the air and a surface colour for the ground and bodies near it.
-// They are not scaled by the lamp dials or by day: a spell lights the night and the day alike.
+// They are not scaled by the lamp dials.
 //
-// The colours are the table the owner approved (hex, main glow / core highlight):
-//   Shadow Bolt  #8A3CFF / #D6BCFF   (the hand particles' texture is dark: the colour comes from the table,
-//                                     never from the texture)
-//   Drain Life   #5CFF6E / #D8FFE0
+// The colours are the table the owner approved (hex, main glow / core highlight); the hand particles'
+// textures are dark, so the colour comes from the table, never from the texture.
 //
-// [spelllight] enabled = 0 leaves the game exactly as without this file.
+// [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -105,15 +64,18 @@
 #include "client.h"
 #include "common.h"
 #include "config.h"
+#include "cvars.h"
 #include "lamps.h"
 #include "spellabove.h"
 #include "spellgeo.h"
 #include "spelltex.h"
 #include "spelllight.h"
+#include "sun.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -122,25 +84,63 @@ namespace
 {
     enum Role { kHand = 0, kMissile = 1, kBeam = 2 };
 
+    // The 15 approved spells, in the order of the owner's numbered table.
+    enum SpellId
+    {
+        kFireball = 0, kFrostbolt, kPyroblast, kArcaneMissiles, kShadowBolt, kSoulFire, kDeathCoil, kWrath,
+        kLightningBolt, kDrainLife, kDrainMana, kDrainSoul, kHealthFunnel, kMindFlay, kChainLightning,
+        kSpellCount
+    };
+
     struct SpellDef
     {
         const char* name;
         float       main[3];   // the glow in the air
         float       core[3];   // the hot core highlight
     };
-    const SpellDef kSpells[] = {
-        // #8A3CFF / #D6BCFF
-        { "Shadow Bolt", { 0.541f, 0.235f, 1.000f }, { 0.839f, 0.737f, 1.000f } },
-        // #5CFF6E / #D8FFE0
-        { "Drain Life",  { 0.361f, 1.000f, 0.431f }, { 0.847f, 1.000f, 0.878f } },
+    const SpellDef kSpells[kSpellCount] = {
+        // 1 Fireball: #FF5A14 / #FFD070
+        { "Fireball",        { 1.000f, 0.353f, 0.078f }, { 1.000f, 0.816f, 0.439f } },
+        // 2 Frostbolt: #66CCFF / #E0F6FF
+        { "Frostbolt",       { 0.400f, 0.800f, 1.000f }, { 0.878f, 0.965f, 1.000f } },
+        // 3 Pyroblast: #FF4A0A / #FFE08A
+        { "Pyroblast",       { 1.000f, 0.290f, 0.039f }, { 1.000f, 0.878f, 0.541f } },
+        // 4 Arcane Missiles: #B45CFF / #F2DCFF
+        { "Arcane Missiles", { 0.706f, 0.361f, 1.000f }, { 0.949f, 0.863f, 1.000f } },
+        // 6 Shadow Bolt: #8A3CFF / #D6BCFF
+        { "Shadow Bolt",     { 0.541f, 0.235f, 1.000f }, { 0.839f, 0.737f, 1.000f } },
+        // 8 Soul Fire: #FF3C00 / #FFE8A0
+        { "Soul Fire",       { 1.000f, 0.235f, 0.000f }, { 1.000f, 0.910f, 0.627f } },
+        // 10 Death Coil: #8A3CFF / #D6BCFF
+        { "Death Coil",      { 0.541f, 0.235f, 1.000f }, { 0.839f, 0.737f, 1.000f } },
+        // 14 Wrath: #7EE04A / #EAFFD0
+        { "Wrath",           { 0.494f, 0.878f, 0.290f }, { 0.918f, 1.000f, 0.816f } },
+        // 17 Lightning Bolt: #7FC8FF / #F0FAFF
+        { "Lightning Bolt",  { 0.498f, 0.784f, 1.000f }, { 0.941f, 0.980f, 1.000f } },
+        // 23 Drain Life: #5CFF6E / #D8FFE0
+        { "Drain Life",      { 0.361f, 1.000f, 0.431f }, { 0.847f, 1.000f, 0.878f } },
+        // 24 Drain Mana: #4FA8FF / #DCF0FF
+        { "Drain Mana",      { 0.310f, 0.659f, 1.000f }, { 0.863f, 0.941f, 1.000f } },
+        // 25 Drain Soul: #9B4DFF / #E6D4FF
+        { "Drain Soul",      { 0.608f, 0.302f, 1.000f }, { 0.902f, 0.831f, 1.000f } },
+        // 26 Health Funnel: #FF4040 / #FFB0A0
+        { "Health Funnel",   { 1.000f, 0.251f, 0.251f }, { 1.000f, 0.690f, 0.627f } },
+        // 27 Mind Flay: #8A3CFF / #D6BCFF
+        { "Mind Flay",       { 0.541f, 0.235f, 1.000f }, { 0.839f, 0.737f, 1.000f } },
+        // 18 Chain Lightning: #7FC8FF / #F0FAFF
+        { "Chain Lightning", { 0.498f, 0.784f, 1.000f }, { 0.941f, 0.980f, 1.000f } },
     };
-    constexpr int kSpellCount = static_cast<int>(sizeof(kSpells) / sizeof(kSpells[0]));
 
     // Rule flags.
-    constexpr unsigned kNearPlayer   = 1;   // the draw's centre must be within kHandRadius yards of the player
-    constexpr unsigned kRoleByPlayer = 4;   // hand while its centre is near the player, missile once it is away
-    constexpr unsigned kCore         = 8;   // the bolt itself: when one is drawn in a frame it fixes the missile light's place
-    constexpr float    kHandRadius = 3.0f;
+    constexpr unsigned kNearPlayer   = 1;    // the draw's centre must be within kHandRadius yards of the player
+    constexpr unsigned kRoleByPlayer = 4;    // hand while its centre is near the player, missile once it is away
+    constexpr unsigned kCore         = 8;    // the bolt itself: when one is drawn in a frame it fixes the missile light's place
+    constexpr unsigned kHandTight    = 16;   // a hand particle texture other effects share: only within kTightRadius yards
+    constexpr unsigned kCastFire     = 32;   // fire hand: the casting spell picks Fireball / Pyroblast / Soul Fire
+    constexpr unsigned kCastShadow   = 64;   // shockwave10 hand: the casting spell picks Shadow Bolt / Frostbolt
+    constexpr unsigned kCastDrain    = 128;  // SoulBeam: the channeled spell picks Drain Life / Drain Soul
+    constexpr float    kHandRadius   = 3.0f;
+    constexpr float    kTightRadius  = 2.0f;
 
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
     // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
@@ -162,34 +162,98 @@ namespace
         int          texIdx = -2;
     };
     Rule kRules[] = {
-        // --- Shadow Bolt ---
-        // Other clients: the precast hand particles (dark texture fire1a2); the flying bolt.
-        { 0, kHand,    nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
-        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        // This client (v5, read off the 2026-12-31 logs): the bolt's trail and the release swirl are
-        // purple_glow2 ribbons (4..144 vertices, 2 a step; the swirl is drawn in view space at the player, the
-        // trail in view space from the caster to the bolt), and the bolt itself is a 48-vertex model with a
-        // 32x32 texture outside the table (fingerprint 0xFB45..., 16 vertices drawn). Near the player they
-        // are the hand, away the bolt; the bolt's own draws (kCore) fix the missile light's place when they
-        // are there, and a trail draw otherwise contributes its leading end (see below).
+        // --- 1 Fireball ---
+        // Fire_Precast_Hand.m2 and Fire_Cast_Hand.m2 have no mesh (0 vertices): only particle emitters, drawn
+        // as additive pieces with these textures. They are shared with other fire effects, so only within
+        // kTightRadius yards of the player; kCastFire gives the light the colour of the fire spell being cast.
+        { kFireball, kHand, nullptr, "flamelicksmall", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "genericglow2b", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "flare", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "lensflare1", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "shockwavewater1", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "yellow_glow", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kHand, nullptr, "yellow_glow3", 0ULL, 0, 0, 0, kHandTight | kCastFire },
+        { kFireball, kMissile, "fireball_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFireball, kMissile, "fireball_missile_high.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFireball, kMissile, "firebolt_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 2 Frostbolt ---
+        // SpellVisual 13: the precast and cast hand model Spells\Ice_Precast_Low_Hand.m2 (16 vertices; the
+        // client's cast hand is ice_cast_low_hand.m2 in the table), the flying bolt frostbolt.m2 and the
+        // ice_missile_* models.
+        { kFrostbolt, kHand, "ice_precast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kFrostbolt, kHand, "ice_cast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kFrostbolt, kMissile, "frostbolt.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFrostbolt, kMissile, "ice_missile_low.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFrostbolt, kMissile, "ice_missile_med.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFrostbolt, kMissile, "ice_missile_high.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kFrostbolt, kMissile, "ice_missile_uber.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 3 Pyroblast ---
+        { kPyroblast, kMissile, "pyroblast_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 4 Arcane Missiles ---
+        // SpellVisual 262 kit 729: Spells\Magic_PreCast_Hand.m2 (8 vertices) and the magic_cast_hand.m2
+        // table entry; the missiles are arcane_missile.m2 and its four ranks.
+        { kArcaneMissiles, kHand, "magic_precast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kArcaneMissiles, kHand, "magic_cast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kArcaneMissiles, kMissile, "arcane_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kArcaneMissiles, kMissile, "arcane_missile_lvl1.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kArcaneMissiles, kMissile, "arcane_missile_lvl2.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kArcaneMissiles, kMissile, "arcane_missile_lvl3.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kArcaneMissiles, kMissile, "arcane_missile_lvl4.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 6 Shadow Bolt (v2..v7, unchanged) ---
+        // Other clients: the precast hand particles (dark texture fire1a2).
+        { kShadowBolt, kHand, nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
+        // This client: the bolt's trail and the release swirl are purple_glow2 ribbons; the bolt itself is
+        // a 48-vertex model with a 32x32 texture outside the table (fingerprint 0xFB45..., 16 vertices drawn).
+        // Near the player they are the hand, away the bolt; the bolt's own draws (kCore) fix its place.
         // (The 98-vertex skull model drawn with skull / purple_glow / blue_glow2 / runefrost is NOT Shadow
         // Bolt: v4 matched it and lit a purple orb over a Feared target's head. It is Fear's skull.)
-        { 0, kHand,    nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
-        { 0, kHand,    nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
-        // This client's casting hand (v6): SpellVisual 64's precast kit attaches Spells\Shadow_Precast_Low_Hand.m2
-        // to the caster's hand for the whole cast; the client draws its additive glow layer (Shockwave10.blp)
-        // as 4- and 8-vertex fixed-function pieces at the hand. The model's other layer (Fire1A2.blp) is not
-        // drawn additively here, so v4's "only after fire1a2" gate kept the hand dark all through the cast.
-        { 0, kHand,    nullptr, "shockwave10", 0ULL, 4, 8, 0, kNearPlayer },
-        // --- Drain Life ---
+        { kShadowBolt, kHand, nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
+        { kShadowBolt, kHand, nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
+        // This client's casting hand (v6): Shadow_Precast_Low_Hand.m2's additive Shockwave10.blp layer, 4- and
+        // 8-vertex fixed-function pieces at the hand. kCastShadow gives it to Frostbolt while a Frostbolt is
+        // cast (Ice_Precast_Low_Hand.m2 lists Shockwave10.blp too).
+        { kShadowBolt, kHand, nullptr, "shockwave10", 0ULL, 4, 8, 0, kNearPlayer | kCastShadow },
+        // --- 8 Soul Fire ---
+        // Its hand is the fire hand above (kCastFire picks Soul Fire while it is cast); its missile shares the
+        // fire missile models (lit in Fireball's colour, nearly the same orange-red).
+        // --- 10 Death Coil ---
+        // v1..v7 knew deathcoil_missile.m2 as Shadow Bolt's bolt on other clients; here it is Death Coil's
+        // own missile (both spells are #8A3CFF / #D6BCFF).
+        { kDeathCoil, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 14 Wrath ---
+        { kWrath, kHand, "wrath_precast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kWrath, kMissile, "wrath_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 17 Lightning Bolt (and Chain Lightning's hand, the same blue) ---
+        { kLightningBolt, kHand, "lightning_precast_low_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kLightningBolt, kHand, "lightning_cast_hand.m2", nullptr, 0ULL, 0, 0, 0, kNearPlayer },
+        { kLightningBolt, kMissile, "lightningbolt_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        { kLightningBolt, kMissile, "lightningboltivus_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
+        // --- 23 Drain Life (v2..v7, unchanged; SoulBeam is shared with Drain Soul) ---
         // Other clients: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
-        { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
-        { 1, kBeam,    nullptr, "ribbonne1", 0ULL, 0, 0, 0, 0 },
-        // This client: the beam is a fixed-function ribbon (2 vertices a step, 6..26 vertices, drawn in view
-        // space) with a 256x64 texture outside the table (fingerprint 0x3AEF...), and a 128x128 glow
-        // (fingerprint 0x20EE...) at its ends.
-        { 1, kBeam,    nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, 0 },
-        { 1, kBeam,    nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, 0 },
+        { kDrainLife, kBeam, "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
+        { kDrainLife, kBeam, nullptr, "ribbonne1", 0ULL, 0, 0, 0, 0 },
+        // This client: a fixed-function ribbon (2 vertices a step, 6..26 vertices, drawn in view space) with a
+        // 256x64 texture outside the table (fingerprint 0x3AEF... = Textures\SpellChainEffects\SoulBeam.blp),
+        // and a 128x128 glow (fingerprint 0x20EE...) at its ends. kCastDrain gives SoulBeam to Drain Soul while
+        // that spell is channeled.
+        { kDrainLife, kBeam, nullptr, nullptr, 0x3AEF433097B394B8ULL, 0, 0, 0, kCastDrain },
+        { kDrainLife, kBeam, nullptr, nullptr, 0x20EE1B0B3E52CB9DULL, 0, 0, 0, 0 },
+        // --- 24 Drain Mana ---
+        // SpellChainEffects textures: ManaBeam.blp (0xBE10...) and DrainManaLightning.blp (0x42AB...).
+        { kDrainMana, kBeam, nullptr, nullptr, 0xBE10870E871F2BDAULL, 0, 0, 0, 0 },
+        { kDrainMana, kBeam, nullptr, nullptr, 0x42ABCEA981196C8AULL, 0, 0, 0, 0 },
+        // --- 25 Drain Soul ---
+        // Its beam is SoulBeam.blp too (the rule above, kCastDrain).
+        // --- 26 Health Funnel ---
+        // SpellChainEffects\Beam_Red.blp (0x954C...).
+        { kHealthFunnel, kBeam, nullptr, nullptr, 0x954C8916D8292F1DULL, 0, 0, 0, 0 },
+        // --- 27 Mind Flay ---
+        // SpellChainEffects\Beam_Purple.blp (0xA3F1...).
+        { kMindFlay, kBeam, nullptr, nullptr, 0xA3F1F6A076FED61AULL, 0, 0, 0, 0 },
+        // --- 18 Chain Lightning ---
+        // SpellChainEffects\Lightning.blp (0xD14F...) and ShockLightning.blp (0x7F55...).
+        { kChainLightning, kBeam, nullptr, nullptr, 0xD14FB60F5706BDD8ULL, 0, 0, 0, 0 },
+        { kChainLightning, kBeam, nullptr, nullptr, 0x7F559266ACC4FE94ULL, 0, 0, 0, 0 },
     };
     constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
     bool g_tablesReady = false;
@@ -238,7 +302,7 @@ namespace
     }
 
     // --- the live lights ----------------------------------------------------------------------------
-    constexpr int    kMaxSlots = 16;
+    constexpr int    kMaxSlots = 32;
     constexpr double kFadeOut  = 0.20;   // seconds a light lingers after its last draw
     constexpr double kFadeIn   = 0.06;   // seconds to come up to full strength
     constexpr int    kMaxPts   = 256;    // vertices read from a matched draw (a trail ribbon is 108..136 long)
@@ -286,6 +350,57 @@ namespace
     }
 
     float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+
+    // The night gate (v8): 0 by day, rising at [night] dusk and falling at dawn, 1 at night (sun.h's
+    // NightWeight of the game clock's hour). Without the clock, 0: spell lights are a night effect only.
+    float NightOn()
+    {
+        float hour = 0.0f;
+        if (!ClientHour(hour))
+            return 0.0f;
+        const float w = NightWeight(hour);
+        return w > 0.001f ? w : 0.0f;
+    }
+
+    // The spell the local player is casting or channeling, from the addon's comfyCast (cvars.cpp): the
+    // spell's name in the client's language (English or Chinese), or -1 when none is known.
+    int CastSpell()
+    {
+        const char* n = CVarsCastName();
+        if (!n || !n[0])
+            return -1;
+        struct CastName { int spell; const char* en; const char* zh; };
+        static const CastName kCast[] = {
+            { kFireball,       "Fireball",        "\xE7\x81\xAB\xE7\x90\x83\xE6\x9C\xAF" },   // 火球术
+            { kFrostbolt,      "Frostbolt",       "\xE5\xAF\x92\xE5\x86\xB0\xE7\xAE\xAD" },   // 寒冰箭
+            { kPyroblast,      "Pyroblast",       "\xE7\x82\x8E\xE7\x88\x86\xE6\x9C\xAF" },   // 炎爆术
+            { kArcaneMissiles, "Arcane Missiles", "\xE5\xA5\xA5\xE6\x9C\xAF\xE9\xA3\x9E\xE5\xBC\xB9" },   // 奥术飞弹
+            { kShadowBolt,     "Shadow Bolt",     "\xE6\x9A\x97\xE5\xBD\xB1\xE7\xAE\xAD" },   // 暗影箭
+            { kSoulFire,       "Soul Fire",       "\xE7\x81\xB5\xE9\xAD\x82\xE4\xB9\x8B\xE7\x81\xAB" },   // 灵魂之火
+            { kDeathCoil,      "Death Coil",      "\xE6\xAD\xBB\xE4\xBA\xA1\xE7\xBA\xA0\xE7\xBC\xA0" },   // 死亡缠绕
+            { kWrath,          "Wrath",           "\xE6\x84\xA4\xE6\x80\x92" },               // 愤怒
+            { kLightningBolt,  "Lightning Bolt",  "\xE9\x97\xAA\xE7\x94\xB5\xE7\xAE\xAD" },   // 闪电箭
+            { kDrainLife,      "Drain Life",      "\xE5\x90\xB8\xE5\x8F\x96\xE7\x94\x9F\xE5\x91\xBD" },   // 吸取生命
+            { kDrainMana,      "Drain Mana",      "\xE5\x90\xB8\xE5\x8F\x96\xE6\xB3\x95\xE5\x8A\x9B" },   // 吸取法力
+            { kDrainSoul,      "Drain Soul",      "\xE5\x90\xB8\xE5\x8F\x96\xE7\x81\xB5\xE9\xAD\x82" },   // 吸取灵魂
+            { kHealthFunnel,   "Health Funnel",   "\xE7\x94\x9F\xE5\x91\xBD\xE9\x80\x9A\xE9\x81\x93" },   // 生命通道
+            { kMindFlay,       "Mind Flay",       "\xE7\xB2\xBE\xE7\xA5\x9E\xE9\x9E\xAD\xE7\xAC\x9E" },   // 精神鞭笞
+            { kChainLightning, "Chain Lightning", "\xE9\x97\xAA\xE7\x94\xB5\xE9\x93\xBE" },   // 闪电链
+        };
+        for (const CastName& c : kCast)
+            if (strcmp(n, c.en) == 0 || strcmp(n, c.zh) == 0)
+                return c.spell;
+        return -1;
+    }
+
+    // The spell for a rule shared by a family of spells: the cast spell when it is one of them, else dflt.
+    int CastAmong(int dflt, int a, int b = -1, int c = -1)
+    {
+        const int cs = CastSpell();
+        if (cs < 0)
+            return dflt;
+        return cs == a || cs == b || cs == c ? cs : dflt;
+    }
 
     bool NearIdentity(const D3DMATRIX& m)
     {
@@ -345,6 +460,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
 {
     if (!dev || !g_cfg.master || !g_cfg.spelllight.enabled || !nv)
         return;
+    if (NightOn() <= 0.0f)
+        return;   // v8: spell lights are a night effect only; by day the game is exactly as without this file
     ++g_nGate;
     auto* d = dev->lpVtbl;
 
@@ -576,6 +693,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         distPlayer = sqrtf(dx * dx + dy * dy + dz * dz);
     }
     const bool nearby = distPlayer >= 0.0f && distPlayer <= kHandRadius;
+    const bool tight = distPlayer >= 0.0f && distPlayer <= kTightRadius;
 
     // Pick the first candidate whose flags pass.
     int rule = -1;
@@ -590,6 +708,12 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                     ++g_nNearFail;
                 continue;
             }
+        }
+        if ((R.flags & kHandTight) && !tight)
+        {
+            if (distPlayer >= 0.0f)
+                ++g_nNearFail;
+            continue;
         }
         rule = cand[i];
         break;
@@ -611,11 +735,23 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         tex->lpVtbl->Release(tex);
 
     const Rule& R = kRules[rule];
+    // A rule shared by a family of spells takes the spell the player is casting (v8): the fire hand textures
+    // pick Fireball / Pyroblast / Soul Fire, shockwave10 picks Shadow Bolt / Frostbolt, SoulBeam picks Drain
+    // Life / Drain Soul. Without a cast name they keep the rule's own spell.
+    int spell = R.spell;
+    if (R.flags & kCastFire)
+        spell = CastAmong(kFireball, kFireball, kPyroblast, kSoulFire);
+    else if (R.flags & kCastShadow)
+        spell = CastAmong(kShadowBolt, kShadowBolt, kFrostbolt);
+    else if (R.flags & kCastDrain)
+        spell = CastAmong(kDrainLife, kDrainLife, kDrainSoul);
+    if (spell < 0 || spell >= kSpellCount)
+        spell = R.spell;
     const int role = ((R.flags & kRoleByPlayer) && !nearby) ? kMissile : R.role;
-    const SpellDef& S = kSpells[R.spell];
+    const SpellDef& S = kSpells[spell];
     const char* roleName = role == kHand ? "hand" : role == kMissile ? "missile" : "beam";
     ++g_nMatched;
-    ++g_nRole[R.spell][role];
+    ++g_nRole[spell][role];
     if (!g_ruleLogged[rule])
     {
         g_ruleLogged[rule] = true;
@@ -642,7 +778,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return;
     }
 
-    Live* L = SlotOf(R.spell, role);
+    Live* L = SlotOf(spell, role);
     if (!L)
     {
         ++g_nNoSlot;
@@ -756,6 +892,9 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
 {
     if (!g_cfg.master || !g_cfg.spelllight.enabled || !cam || !out || max <= 0)
         return 0;
+    const float night = NightOn();
+    if (night <= 0.0f)
+        return 0;   // v8: night only
     const SpellLightSettings& sc = g_cfg.spelllight;
     const double now = Now();
     const float inten = sc.intensity * 0.01f;
@@ -795,7 +934,7 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
         const SpellDef& S = kSpells[L.spell];
         float fade = static_cast<float>(1.0 - age / kFadeOut);
         const float fin = static_cast<float>(std::min(1.0, std::max(0.0, (now - L.born) / kFadeIn)));
-        fade *= fin * inten;
+        fade *= fin * inten * night;
         const float share = L.role == kHand ? sc.hand : L.role == kMissile ? sc.missile : sc.beam;
         const float f = fade * share * 0.01f;
         if (f <= 0.0f)
@@ -853,6 +992,8 @@ bool SpellLightActive()
 {
     if (!g_cfg.master || !g_cfg.spelllight.enabled)
         return false;
+    if (NightOn() <= 0.0f)
+        return false;   // v8: night only (lampglow.cpp then leaves the frame exactly as without this file)
     const double now = Now();
     for (const Live& L : g_live)
         if (L.used && now - L.seen < kFadeOut)
@@ -864,8 +1005,27 @@ void SpellLightFrameBegin()
 {
     ++g_frameNo;
     const double now = Now();
+    const float night = NightOn();
+    if (g_cfg.spelllight.enabled)
+    {
+        // v8: the night gate's changes, once each, in the log (hour and weight), so a test's log shows
+        // whether the lights were on or off and why.
+        static int lastNight = -1;
+        const int on = night > 0.0f ? 1 : 0;
+        if (on != lastNight)
+        {
+            if (lastNight >= 0)
+            {
+                float hour = -1.0f;
+                ClientHour(hour);
+                Log("spelllight: %s (hour %.2f, night weight %.2f)", on ? "night: spell lights on" : "day: spell lights off",
+                    hour, night);
+            }
+            lastNight = on;
+        }
+    }
     for (Live& L : g_live)
-        if (L.used && now - L.seen >= kFadeOut + 0.3)
+        if (L.used && (night <= 0.0f || now - L.seen >= kFadeOut + 0.3))
             L.used = false;
 
     // Every 30 s: what the last 30 s saw. Counters are then cleared.
@@ -884,12 +1044,22 @@ void SpellLightFrameBegin()
                 ++live;
         if (g_nGate || g_nAdd || g_nMatched || g_nGathered)
         {
+            // v8: every spell that matched in the window, by name: "Fireball h 3 m 7; Drain Life b 12".
+            std::string by;
+            char one[96];
+            for (int i = 0; i < kSpellCount; ++i)
+            {
+                const unsigned h = g_nRole[i][kHand], m = g_nRole[i][kMissile], b = g_nRole[i][kBeam];
+                if (!h && !m && !b)
+                    continue;
+                snprintf(one, sizeof(one), "%s%s h %u m %u b %u", by.empty() ? "" : "; ", kSpells[i].name, h, m, b);
+                by += one;
+            }
             Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
-                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (%s hand %u missile %u, "
-                "%s beam %u), read fails %u, flag rejects %u, camera fails %u, no slot %u; live lights %d, gathered %u",
+                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (%s), read fails %u, flag rejects "
+                "%u, camera fails %u, no slot %u; live lights %d, gathered %u",
                 g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, g_nNoTex,
-                g_nTexNeg1, g_nTexNeg2, g_nMatched, kSpells[0].name, g_nRole[0][kHand], g_nRole[0][kMissile],
-                kSpells[1].name, g_nRole[1][kBeam], g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live,
+                g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live,
                 g_nGathered);
         }
         g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
