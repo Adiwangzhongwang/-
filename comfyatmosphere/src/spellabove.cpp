@@ -110,9 +110,9 @@
 #include "config.h"
 #include "depth.h"
 #include "spellabove.h"
-#include "spelllight.h"
 #include "spelltex.h"
 #include "spellgeo.h"
+#include "spelllight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1387,6 +1387,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 // --- shadow of the device state: the setters comfyatmos.cpp's state hooks call (v19) ----------------
 // Each is a few memory writes and does nothing while the shadow is invalid (the next capture resyncs it).
 
+int SpellAboveGeoOfVB(IDirect3DVertexBuffer9* vb, unsigned verts, unsigned stride)
+{
+    return GeoOfVB(vb, verts, stride);
+}
+
 void SpellAboveShadowRS(D3DRENDERSTATETYPE st, DWORD value)
 {
     if (!g_sh.valid)
@@ -1562,11 +1567,11 @@ void SpellAboveFrameBegin()
     ++g_frameNo;
     ++g_frames;
     SpellTexFrame();
-    SpellLightFrameBegin();
 }
 
 void SpellAboveReset()
 {
+    SpellLightReset();
     g_layerUsed = false;
     g_layerCleared = false;
     SafeRelease(g_layerSurf);
@@ -1619,7 +1624,6 @@ void SpellAboveReset()
     g_vbGeo.clear();
     std::memset(g_texCount, 0, sizeof(g_texCount));
     g_unkSeen.clear();
-    SpellLightReset();
 }
 
 bool SpellAboveNoteDrawVB(IDirect3DDevice9* dev, bool indexed, D3DPRIMITIVETYPE prim, INT baseVertex, UINT minIndex,
