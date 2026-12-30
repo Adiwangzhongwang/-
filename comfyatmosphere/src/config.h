@@ -123,7 +123,6 @@ struct SpellLightSettings
     float surface   = 70.0f;    // share of the spell light that falls on nearby surfaces, percent
     float reach     = 100.0f;   // reach of the spell lights, percent
     bool  log       = false;    // log every rule match (the first of each is always logged)
-    bool  blockOthers = true;   // v12: other units' spell effects never light up (the "屏蔽他人技能" checkbox)
 };
 
 // Colour saturation by day and by night (grade.cpp, 2026-10-05). Between the two by [night] dusk, dawn and
