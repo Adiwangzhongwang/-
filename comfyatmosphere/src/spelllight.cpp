@@ -52,6 +52,23 @@
 //     0xFB45... model (kCore), and the trail puffs (purple_glow2 in world space) no longer move the missile
 //     light off the bolt: the kCore draws fix its place when they are there.
 //
+// v6 (2026-12-31): the v5 test lit the Drain Life beam (too bright), kept the Fear fix, but the Shadow
+// Bolt hand still did not glow during the cast and the bolt's light trailed behind the bolt. The v5 log
+// and the client's own SpellVisual DBCs (Spell.dbc 686 -> SpellVisual 64 -> precast kit 114: the hand
+// model Spells\Shadow_Precast_Low_Hand.m2, whose layers are Fire1A2.blp and Shockwave10.blp) showed why:
+//   - the hand's model is drawn as two small fixed-function additive pieces with the shockwave10 texture
+//     (4 and 8 vertices) for the whole cast. The shockwave10 rule demanded kAfterFire (a fire1a2 draw in the
+//     last 0.5 s), and this client never draws fire1a2 (that layer is not additive), so the hand model
+//     never matched. The purple_glow2 4-vertex swirl that did match is drawn only about 0.2 s per cast (the
+//     release flash: 27 matches at 143 fps in the v5 log), which is why the hand was dark while casting.
+//     kAfterFire is gone; the shockwave10 rule takes 4 and 8 vertices near the player.
+//   - the bolt's trail is a purple_glow2 ribbon running from the caster to the bolt, so its mean centre sits
+//     halfway down the trail and the missile light (whose kCore bolt draw is not in every frame) trailed
+//     behind the bolt. A missile draw that is not the bolt itself now contributes its leading end, the
+//     vertex farthest from the player, which is at the bolt.
+//   - the Drain Life beam places up to 8 lights along its length and was far too bright: each beam light is
+//     now a tenth of the hand / missile light (0.026 / 0.095 of the spell colour).
+//
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
 // spell's own colours: a glow colour for the air and a surface colour for the ground and bodies near it.
@@ -107,11 +124,9 @@ namespace
 
     // Rule flags.
     constexpr unsigned kNearPlayer   = 1;   // the draw's centre must be within kHandRadius yards of the player
-    constexpr unsigned kAfterFire    = 2;   // only while the fire1a2 hand particles were seen in the last kFireWindow s
     constexpr unsigned kRoleByPlayer = 4;   // hand while its centre is near the player, missile once it is away
     constexpr unsigned kCore         = 8;   // the bolt itself: when one is drawn in a frame it fixes the missile light's place
     constexpr float    kHandRadius = 3.0f;
-    constexpr double   kFireWindow = 0.5;
 
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
     // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
@@ -134,21 +149,24 @@ namespace
     };
     Rule kRules[] = {
         // --- Shadow Bolt ---
-        // Other clients: the precast hand particles (dark texture fire1a2), and as a fallback its 4-vertex
-        // shockwave10 quads only while fire1a2 is also around and only right at the player; the flying bolt.
+        // Other clients: the precast hand particles (dark texture fire1a2); the flying bolt.
         { 0, kHand,    nullptr, "fire1a2", 0ULL, 0, 0, 0, 0 },
-        { 0, kHand,    nullptr, "shockwave10", 0ULL, 4, 4, 0, kNearPlayer | kAfterFire },
         { 0, kMissile, "deathcoil_missile.m2", nullptr, 0ULL, 0, 0, 0, kCore },
-        // This client (v5, read off the 2026-12-31 logs): the casting hand's swirl and the bolt's trail are
-        // purple_glow2 ribbons (4..144 vertices, 2 a step; the swirl is drawn in view space, the trail quads
-        // in world space), and the bolt itself is a 48-vertex model with a 32x32 texture outside the table
-        // (fingerprint 0xFB45..., 16 vertices drawn). Near the player they are the hand, away the bolt; the
-        // bolt's own draws (kCore) fix the missile light's place when they are there, so the trail puffs
-        // spread along the whole path do not drag it back to the middle of the trail.
+        // This client (v5, read off the 2026-12-31 logs): the bolt's trail and the release swirl are
+        // purple_glow2 ribbons (4..144 vertices, 2 a step; the swirl is drawn in view space at the player, the
+        // trail in view space from the caster to the bolt), and the bolt itself is a 48-vertex model with a
+        // 32x32 texture outside the table (fingerprint 0xFB45..., 16 vertices drawn). Near the player they
+        // are the hand, away the bolt; the bolt's own draws (kCore) fix the missile light's place when they
+        // are there, and a trail draw otherwise contributes its leading end (see below).
         // (The 98-vertex skull model drawn with skull / purple_glow / blue_glow2 / runefrost is NOT Shadow
         // Bolt: v4 matched it and lit a purple orb over a Feared target's head. It is Fear's skull.)
         { 0, kHand,    nullptr, "purple_glow2", 0ULL, 0, 0, 0, kRoleByPlayer },
         { 0, kHand,    nullptr, nullptr, 0xFB4560F306F62CA1ULL, 0, 0, 48, kRoleByPlayer | kCore },
+        // This client's casting hand (v6): SpellVisual 64's precast kit attaches Spells\Shadow_Precast_Low_Hand.m2
+        // to the caster's hand for the whole cast; the client draws its additive glow layer (Shockwave10.blp)
+        // as 4- and 8-vertex fixed-function pieces at the hand. The model's other layer (Fire1A2.blp) is not
+        // drawn additively here, so v4's "only after fire1a2" gate kept the hand dark all through the cast.
+        { 0, kHand,    nullptr, "shockwave10", 0ULL, 4, 8, 0, kNearPlayer },
         // --- Drain Life ---
         // Other clients: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
         { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0ULL, 0, 0, 0, 0 },
@@ -162,8 +180,6 @@ namespace
     constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
     bool g_tablesReady = false;
     bool g_ruleLogged[kRuleCount] = {};
-    int  g_fireIdx = -2;
-    double g_fireSeen = -1e9;
     std::vector<unsigned> g_geoVerts;   // every vertex count the spellgeo table names, sorted
 
     bool GeoVertsKnown(unsigned v)
@@ -200,7 +216,6 @@ namespace
                     Log("spelllight: texture %s is not in the spelltex table", R.tex);
             }
         }
-        g_fireIdx = kRules[0].texIdx;
         g_geoVerts.clear();
         for (int i = 0; i < ng; ++i)
             g_geoVerts.push_back(SpellGeoVerts(i));
@@ -368,8 +383,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         ++g_nTexNeg1;
     else if (ti == -2)
         ++g_nTexNeg2;
-    if (g_fireIdx >= 0 && ti == g_fireIdx)
-        g_fireSeen = now;   // the Shadow Bolt hand particles are around
 
     // The draw's vertex shader and, for a draw from a vertex buffer, its geometry (spellgeo.cpp's table).
     IDirect3DVertexShader9* vs = nullptr;
@@ -436,8 +449,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (hit && R.vbv && vbVerts != R.vbv)
             hit = false;
         if (!hit)
-            continue;
-        if ((R.flags & kAfterFire) && now - g_fireSeen >= kFireWindow)
             continue;
         cand[nc++] = r;
     }
@@ -573,7 +584,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     {
         DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, hadVs,
                  up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw,
-                 "rule candidate rejected by its flags (not near the player, or not after fire1a2)");
+                 "rule candidate rejected by its flags (not near the player)");
         if (vs)
             vs->lpVtbl->Release(vs);
         if (tex)
@@ -667,11 +678,31 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     else
     {
-        // The mean centre of every matched draw of this frame (a hand is many small particle quads). The
-        // bolt's own draws (kCore) win over the trail puffs spread along its whole path when there are any.
-        L->sx += cx + cam[0];
-        L->sy += cy + cam[1];
-        L->sz += cz + cam[2];
+        // The draw's place in the world. A hand is many small pieces: the mean centre of every matched draw
+        // of the frame. A missile's trail ribbon runs from the caster to the bolt, so its mean centre sits
+        // halfway down the trail: v5 put the light there and it trailed behind the bolt. A missile draw that
+        // is not the bolt itself (no kCore) therefore contributes its leading end, the vertex farthest from
+        // the player, which is at the bolt. The bolt's own draws (kCore) win over the trail when there are
+        // any.
+        float wx = cx + cam[0], wy = cy + cam[1], wz = cz + cam[2];
+        if (role == kMissile && !(R.flags & kCore) && havePlayer)
+        {
+            int lead = 0;
+            float best = -1.0f;
+            for (int i = 0; i < np; ++i)
+            {
+                const float dx = pts[i * 3] + cam[0] - player[0], dy = pts[i * 3 + 1] + cam[1] - player[1],
+                            dz = pts[i * 3 + 2] + cam[2] - player[2];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > best) { best = d2; lead = i; }
+            }
+            wx = pts[lead * 3] + cam[0];
+            wy = pts[lead * 3 + 1] + cam[1];
+            wz = pts[lead * 3 + 2] + cam[2];
+        }
+        L->sx += wx;
+        L->sy += wy;
+        L->sz += wz;
         ++L->sn;
         if (R.flags & kCore)
         {
@@ -750,8 +781,10 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
             float col[3], scol[3];
             for (int c = 0; c < 3; ++c)
             {
-                col[c] = S.main[c] * 0.20f * f;
-                scol[c] = S.main[c] * 0.85f * surf * f;
+                // A tenth of the hand / missile light: a beam places up to kBeamPts lights along its length
+                // and their glows add up (v5 test: the beam was far too bright).
+                col[c] = S.main[c] * 0.026f * f;
+                scol[c] = S.main[c] * 0.095f * surf * f;
             }
             for (int i = 0; i < pts; ++i)
             {
@@ -843,8 +876,6 @@ void SpellLightReset()
     for (bool& b : g_ruleLogged)
         b = false;
     g_tablesReady = false;
-    g_fireIdx = -2;
-    g_fireSeen = -1e9;
     g_diagSeen.clear();
     g_diagLogged = 0;
     g_diagWin = 0;
