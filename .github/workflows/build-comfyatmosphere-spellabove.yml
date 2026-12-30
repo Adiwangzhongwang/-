@@ -18,6 +18,9 @@ name: build-comfyatmosphere-spellabove
 #
 # v14 (2026-12-31): warlock drain beams coloured per spell: SoulBeam draws during a warlock channel take
 # their spell from the draw's tint (green Drain Life, purple Drain Soul, blue Drain Mana, red Health Funnel).
+# v14b (2026-12-31): the tint is read from the fixed-function material too (D3DRS_LIGHTING + D3DMATERIAL9
+# diffuse/emissive) since the beam has no vertex colour and a white texture factor; the log names the
+# lighting state, material, stage 1 state and stage 1 texture.
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -172,6 +175,11 @@ jobs:
           grep -n "drainFor" comfyatmosphere/src/spelllight.cpp
           grep -n "beam tint" comfyatmosphere/src/spelllight.cpp
           grep -n "r > g ? kDrainSoul : kDrainMana" comfyatmosphere/src/spelllight.cpp
+          grep -n "D3DRS_LIGHTING" comfyatmosphere/src/spelllight.cpp
+          grep -n "GetMaterial" comfyatmosphere/src/spelllight.cpp
+          grep -n "outMat" comfyatmosphere/src/spelllight.cpp
+          grep -n "mat d %.2f" comfyatmosphere/src/spelllight.cpp
+          grep -n "stage1 %u" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
