@@ -21,6 +21,9 @@ name: build-comfyatmosphere-spellabove
 # v14b (2026-12-31): the tint is read from the fixed-function material too (D3DRS_LIGHTING + D3DMATERIAL9
 # diffuse/emissive) since the beam has no vertex colour and a white texture factor; the log names the
 # lighting state, material, stage 1 state and stage 1 texture.
+# v15 (2026-12-31): the drain colour is the beam picture (SoulBeam green, Beam_Purple purple); the client
+# reuses one texture object per size/format, so a 256x64 DXT1 texture is re-hashed (SpellTexRecheck,
+# 0.25 s per object) before the rules read its fingerprint; kPurpleBeam is always Drain Soul.
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -180,6 +183,10 @@ jobs:
           grep -n "outMat" comfyatmosphere/src/spelllight.cpp
           grep -n "mat d %.2f" comfyatmosphere/src/spelllight.cpp
           grep -n "stage1 %u" comfyatmosphere/src/spelllight.cpp
+          grep -n "v15 (2026-12-31)" comfyatmosphere/src/spelllight.cpp
+          grep -n "beam texture re-hashed" comfyatmosphere/src/spelllight.cpp
+          grep -n "SpellTexRecheck" comfyatmosphere/src/spelllight.cpp
+          grep -n "tw == 256 && th == 64" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
