@@ -50,6 +50,8 @@ jobs:
           grep -n "SkillOfModel" comfyatmosphere/src/spelllight.cpp
           grep -n "NoteModelBeam" comfyatmosphere/src/spelllight.cpp
           grep -n "NoteBeamFF" comfyatmosphere/src/spelllight.cpp
+          grep -n "ProbeHeldDraw" comfyatmosphere/src/spelllight.cpp
+          grep -n "AddSightHand" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)

@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <d3d9.h>
 
+#include "client.h"
 #include "common.h"
 #include "config.h"
 #include "lampglow.h"
@@ -77,19 +78,23 @@ namespace
     const float kDrainLifeCore[3]  = { 0.831f, 1.000f, 0.847f };
 
     // Client resources (spelltex.cpp indices; see the DBC/M2 survey in 技能3D光照方案.md):
-    //   Shadow Bolt hand   Shadow_Precast_Low_Hand.mdx: a particle-only model (0 vertices), its emitter
-    //                      draws the fire1a2 texture (spelltex 182) as fixed-function particles;
+    //   Shadow Bolt hand   Shadow_Precast_Low_Hand.mdx: a particle-only model (0 vertices) whose glow the
+    //                      client draws with a VERTEX SHADER: 4-vertex quads of shockwave10 (spelltex 332) out
+    //                      of a 145-vertex shared buffer (the owner's log: "tex shockwave10 (332), verts 145
+    //                      (draw 4)"). The same model's fire1a2 (182) emitter can come fixed-function.
     //   Shadow Bolt missile DeathCoil_Missile.mdx (SpellVisual 64 missile model 151): 98 vertices, textures
     //                      skull 95, purple_glow 203, purple_glow2 352, blue_glow2 200, gradient64ba 48;
     //   Drain Life beam    LifeDrain_Missile.mdx (the client's channel beam): 26 vertices, textures
     //                      clouds8x8 363, acidsplash1 190, ribbonne1 228 (stretched along bone 0).
     constexpr int kShadowHandTex = 182;
+    constexpr int kShadowHandModelTex = 332;   // shockwave10
     constexpr int kDrainBeamTex[3] = { 190, 228, 363 };
 
     struct SkillMatch
     {
         signed char skill;   // kSkillNone: not a named skill
         bool        beam;    // Drain Life: lights along the segment, not one orb at the origin
+        bool        hand;    // Shadow Bolt casting hand: its own matrix origin is unreliable, see Gather
         bool        core;    // add the 核心高光 light
         float       col[3];
         float       coreCol[3];
@@ -97,15 +102,16 @@ namespace
 
     SkillMatch NoSkill()
     {
-        SkillMatch m = { kSkillNone, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+        SkillMatch m = { kSkillNone, false, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
         return m;
     }
 
-    SkillMatch MakeSkill(SkillId id, bool beam, const float col[3], const float core[3], bool hasCore)
+    SkillMatch MakeSkill(SkillId id, bool beam, bool hand, const float col[3], const float core[3], bool hasCore)
     {
         SkillMatch m = NoSkill();
         m.skill = static_cast<signed char>(id);
         m.beam = beam;
+        m.hand = hand;
         m.core = hasCore;
         for (int j = 0; j < 3; ++j)
         {
@@ -125,15 +131,22 @@ namespace
         return ti == 48 || ti == 95 || ti == 200 || ti == 203 || ti == 352;
     }
 
-    // A model draw (vertex shader) named by its first texture and vertex count.
+    // A model draw (vertex shader) named by its first texture and vertex count. A named skill wins over the
+    // school table: the hand's shockwave10 / 4-vertex draw was hitting the table's generic "-2, impact" entry
+    // (the texture's hue pulled toward gold, and the light snapped to a far impact point) — the owner's
+    // "hand does not glow, the light is pale yellow".
     SkillMatch SkillOfModel(int ti, unsigned verts, unsigned drawVerts)
     {
         if (ti < 0)
             return NoSkill();
         if (IsDrainBeamTex(ti) && (verts == 26 || drawVerts == 26))
-            return MakeSkill(kSkillDrainLife, true, kDrainLifeCol, kDrainLifeCore, false);
+            return MakeSkill(kSkillDrainLife, true, false, kDrainLifeCol, kDrainLifeCore, false);
         if (IsShadowMissileTex(ti) && (verts == 98 || drawVerts == 98))
-            return MakeSkill(kSkillShadowBolt, false, kShadowBoltCol, kShadowBoltCore, true);
+            return MakeSkill(kSkillShadowBolt, false, false, kShadowBoltCol, kShadowBoltCore, true);
+        if (ti == kShadowHandModelTex && (drawVerts == 4 || verts == 145 || verts == 4))
+            return MakeSkill(kSkillShadowBolt, false, true, kShadowBoltCol, kShadowBoltCore, true);
+        if (ti == kShadowHandTex && drawVerts <= 32 && verts <= 64)
+            return MakeSkill(kSkillShadowBolt, false, true, kShadowBoltCol, kShadowBoltCore, true);
         return NoSkill();
     }
 
@@ -141,7 +154,7 @@ namespace
     SkillMatch SkillOfParticle(int ti)
     {
         if (ti == kShadowHandTex)
-            return MakeSkill(kSkillShadowBolt, false, kShadowBoltCol, kShadowBoltCore, true);
+            return MakeSkill(kSkillShadowBolt, false, false, kShadowBoltCol, kShadowBoltCore, true);
         return NoSkill();
     }
 
@@ -666,8 +679,10 @@ namespace
         bool        viewSpace;  // particle only: position is in view space (identity world matrix)
         bool        impact;     // a hit/impact effect: the light sticks to the target and goes when the effect does
         bool        core;       // a named skill: a tighter core highlight light at the same place
+        bool        hand;       // Shadow Bolt's casting hand: v[4] clip origin, alt[3] the raw vertex centroid
         float       gain;       // 1: an orb; beams: per-sample share
         float       v[4];
+        float       alt[3];
         float       col[3];
         float       coreCol[3];
         signed char school;     // -1: the texture's own hue
@@ -702,10 +717,62 @@ namespace
     Held   g_pool[kPoolMax] = {};
     double g_lastLog = 0.0;
     double g_lastPoolLog = 0.0;
-    int    g_noteLogs = 0;                // diagnostic lines left for the draw notes ([spellabove] log)
-    int    g_missLogs = 0;                // diagnostic lines left for unmatched mesh draws
-    int    g_ffLogs = 0;                  // diagnostic lines left for unlit fixed-function draws
+    // Diagnostics (v2, 2026-12-30): one line per DISTINCT held draw signature (texture, vertex counts,
+    // pipeline) instead of a fixed number of lines in all. The owner's first-test log had its 48 "no match"
+    // lines all taken by one unrelated texture (armorreflect3) and its 96 "draw" lines all taken by the
+    // hand's shockwave10, so the missile and the beam never appeared. A signature is logged once per session.
+    constexpr int kSigMax = 192;
+    unsigned long long g_sig[kSigMax] = {};
+    int    g_nSig = 0;
+    int    g_handLogs = 0;
+    int    g_handPosLogs = 0;
     bool   g_logged[kSchoolCount + 1] = {};   // the first orb of each school (the last slot: texture hue)
+
+    // key: tag (4 bits) | texture + 1 (20 bits) | verts (20 bits) | drawVerts (20 bits)
+    unsigned long long SigKey(int tag, int ti, unsigned a, unsigned b)
+    {
+        return (static_cast<unsigned long long>(tag & 0xF) << 60) |
+               (static_cast<unsigned long long>(static_cast<unsigned>(ti + 1) & 0xFFFFF) << 40) |
+               (static_cast<unsigned long long>(a & 0xFFFFF) << 20) |
+               static_cast<unsigned long long>(b & 0xFFFFF);
+    }
+
+    bool SigFirst(unsigned long long key)
+    {
+        for (int i = 0; i < g_nSig; ++i)
+            if (g_sig[i] == key)
+                return false;
+        if (g_nSig >= kSigMax)
+            return false;
+        g_sig[g_nSig++] = key;
+        return true;
+    }
+
+    // One line per distinct held draw, whatever its texture: vertex-shader ("vs"), fixed-function with a
+    // pixel shader ("ff-ps") or without ("ff"). This is the map of what the client actually draws for a
+    // spell; the named skills below are matched against it.
+    void ProbeHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d, int ti, int kind)
+    {
+        if (!g_cfg.spellabove.log)
+            return;
+        unsigned verts = d.count;
+        if (kind == 0)
+        {
+            if (!d.up && d.hasVB && d.vb && d.stride >= 12)
+            {
+                D3DVERTEXBUFFER_DESC vd = {};
+                if (SUCCEEDED(d.vb->lpVtbl->GetDesc(d.vb, &vd)))
+                    verts = vd.Size / d.stride;
+            }
+            else if (d.up && d.verts && d.count && d.stride >= 12)
+                verts = d.count;
+        }
+        if (!SigFirst(SigKey(3 + kind, ti, verts, d.drawVerts)))
+            return;
+        Log("spelllight: probe: tex %s (%d), %u verts (draw %u, count %u, first %u, stride %u), %s, %s",
+            ti >= 0 ? SpellTexName(ti) : "?", ti, verts, d.drawVerts, d.count, d.first, d.stride,
+            kind == 0 ? "vs" : kind == 1 ? "ff-ps" : "ff", d.up ? "up" : "vb");
+    }
 
     bool Finite3(const float p[3])
     {
@@ -748,17 +815,35 @@ namespace
         s.viewSpace = viewSpace;
         s.impact = impact;
         s.core = core;
+        s.hand = false;
         s.gain = gain;
         s.v[0] = a;
         s.v[1] = b;
         s.v[2] = c;
         s.v[3] = d;
+        s.alt[0] = s.alt[1] = s.alt[2] = 0.0f;
         s.school = school;
         for (int j = 0; j < 3; ++j)
         {
             s.col[j] = col[j];
             s.coreCol[j] = coreCol[j];
         }
+    }
+
+    // Shadow Bolt's casting hand: the clip-space origin v[4] (through the model's own matrices) plus the raw
+    // centroid alt[3] of the draw's vertices (candidate absolute world position). Which one is the hand is
+    // decided in SpellLightGather, where the camera and the player's position are known.
+    void AddSightHand(signed char school, const float col[3], const float coreCol[3], bool core, float gain,
+                      float a, float b, float c, float d, const float alt[3])
+    {
+        if (g_nSight >= kSightMax)
+            return;
+        AddSight(school, col, coreCol, false, core, gain, true, false, a, b, c, d);
+        Sight& s = g_sight[g_nSight - 1];
+        s.hand = true;
+        s.alt[0] = alt[0];
+        s.alt[1] = alt[1];
+        s.alt[2] = alt[2];
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -991,12 +1076,9 @@ namespace
             }
             else
             {
-                if (g_cfg.spellabove.log && g_missLogs < 48)
-                {
-                    ++g_missLogs;
+                if (g_cfg.spellabove.log && SigFirst(SigKey(1, ti, verts, d.drawVerts)))
                     Log("spelllight: no match: tex %s (%d), verts %u (draw %u), %s", SpellTexName(ti), ti, verts,
                         d.drawVerts, d.up ? "up" : "vb");
-                }
                 return;
             }
         }
@@ -1020,17 +1102,39 @@ namespace
         // If the vertices cannot be read (no buffer, a lock failure), the bone origin orb below still lights it.
         if (sk.beam && NoteModelBeam(d, f, col))
         {
-            if (g_cfg.spellabove.log && g_beamLogs < 12)
-            {
-                ++g_beamLogs;
+            if (g_cfg.spellabove.log && SigFirst(SigKey(6, ti, verts, d.drawVerts)))
                 Log("spelllight: beam (model) tex %s (%d), %u verts (draw %u), colour (%.2f %.2f %.2f)", SpellTexName(ti),
                     ti, verts, d.drawVerts, col[0], col[1], col[2]);
-            }
             return;
         }
-        if (g_cfg.spellabove.log && g_noteLogs < 96)
+        // Shadow Bolt's casting hand: the draw's own origin came out far from the caster (the owner's log:
+        // a pale-yellow orb 221 yards away), so the raw vertex centroid and the player's own position are
+        // passed on as candidates; the gather picks the plausible one.
+        if (sk.hand)
         {
-            ++g_noteLogs;
+            float alt[3] = { 0.0f, 0.0f, 0.0f };
+            float p[32][3];
+            const int nv = ReadDrawVerts(d, 32, p);
+            if (nv > 0)
+            {
+                for (int i = 0; i < nv; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        alt[j] += p[i][j];
+                for (int j = 0; j < 3; ++j)
+                    alt[j] /= static_cast<float>(nv);
+            }
+            if (g_cfg.spellabove.log && g_handLogs < 4)
+            {
+                ++g_handLogs;
+                Log("spelllight: draw skill: tex %s (%d), verts %u (draw %u), %d verts read, centroid (%.2f %.2f %.2f)"
+                    " [Shadow Bolt hand]", SpellTexName(ti), ti, verts, d.drawVerts, nv, alt[0], alt[1], alt[2]);
+            }
+            AddSightHand(static_cast<signed char>(kShadow), col, coreCol, core, 1.0f, clip[0], clip[1], clip[2], clip[3],
+                         alt);
+            return;
+        }
+        if (g_cfg.spellabove.log && SigFirst(SigKey(2 + (impact ? 1 : 0), ti, verts, d.drawVerts)))
+        {
             Log("spelllight: draw %s: tex %s (%d), verts %u (draw %u), geo %d, school %s%s%s", src, SpellTexName(ti), ti,
                 verts, d.drawVerts, geo, school >= 0 ? kSchools[school].name : "hue", impact ? " (impact)" : "",
                 sk.skill == kSkillShadowBolt ? " [Shadow Bolt]" :
@@ -1148,9 +1252,8 @@ namespace
         const float a[4] = { pv[bi][0], pv[bi][1], pv[bi][2], 0.0f };
         const float b[4] = { pv[bj][0], pv[bj][1], pv[bj][2], 0.0f };
         AddBeam(false, a, b, col);
-        if (g_cfg.spellabove.log && g_beamLogs < 12)
+        if (g_cfg.spellabove.log && SigFirst(SigKey(9, ti, n, 0)))
         {
-            ++g_beamLogs;
             Log("spelllight: beam (ff) tex %s (%d), %d verts, %.1f yd, colour (%.2f %.2f %.2f)", SpellTexName(ti), ti, n,
                 sqrtf(best), col[0], col[1], col[2]);
         }
@@ -1267,9 +1370,8 @@ namespace
                     outSchool = -1;
                 }
             }
-            if (g_cfg.spellabove.log && sk.skill != kSkillNone && g_noteLogs < 96)
+            if (g_cfg.spellabove.log && sk.skill != kSkillNone && SigFirst(SigKey(8, ti, count, 0)))
             {
-                ++g_noteLogs;
                 Log("spelllight: draw skill-particle: tex %s (%d), verts %u, school shadow%s", SpellTexName(ti), ti,
                     count, sk.skill == kSkillShadowBolt ? " [Shadow Bolt]" : "");
             }
@@ -1296,12 +1398,14 @@ void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
     if (vs)
     {
         vs->lpVtbl->Release(vs);
+        ProbeHeldDraw(dev, d, ti, 0);
         if (ti >= 0)
             NoteModelDraw(dev, d, ti);
         return;
     }
     // Fixed-function draw: only without a pixel shader (a mesh draw of an emitter-only model with a pixel
-    // shader is not the flame). A beam ribbon (Drain Life) first, then the particle emitter textures.
+    // shader is not the flame). A beam ribbon (Drain Life) first, then the particle emitter textures. The
+    // beam is tried before the pixel-shader test: a channel beam drawn with a pixel shader is still a beam.
     IDirect3DPixelShader9* pix = nullptr;
     bool hasPs = false;
     if (SUCCEEDED(dv->GetPixelShader(dev, &pix)) && pix)
@@ -1309,9 +1413,10 @@ void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
         pix->lpVtbl->Release(pix);
         hasPs = true;
     }
-    if (hasPs)
-        return;
+    ProbeHeldDraw(dev, d, ti, hasPs ? 1 : 2);
     if (ti >= 0 && NoteBeamFF(dev, d, ti))
+        return;
+    if (hasPs)
         return;
     int ps = ti >= 0 ? FindParticleSchool(ti) : -1;
     const ExtraParticleKey* extra = nullptr;
@@ -1319,11 +1424,8 @@ void SpellLightNoteHeldDraw(IDirect3DDevice9* dev, const SpellLightDraw& d)
     {
         if (ti >= 0)
         {
-            if (g_cfg.spellabove.log && g_ffLogs < 24)
-            {
-                ++g_ffLogs;
+            if (g_cfg.spellabove.log && SigFirst(SigKey(7, ti, d.drawVerts, d.count)))
                 Log("spelllight: ff draw not lit: tex %s (%d), %u verts", SpellTexName(ti), ti, d.drawVerts);
-            }
             return;
         }
         extra = FindExtraParticle(hash);   // a particle texture the spelltex table lacks (v20)
@@ -1350,6 +1452,12 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
     signed char resolvedSchool[kSightMax];
     bool resolvedImpact[kSightMax], resolvedHasCore[kSightMax];
     int nr = 0;
+    // The local player's chest: the anchor of last resort for Shadow Bolt's casting hand (the hand is at
+    // the caster, and the caster of a player's spell is the player).
+    float pp[3] = { 0.0f, 0.0f, 0.0f };
+    const bool havePlayer = ClientPlayer(pp);
+    if (havePlayer)
+        pp[2] += 1.2f;
     if (on)
     {
         for (int i = 0; i < g_nSight; ++i)
@@ -1381,9 +1489,41 @@ int SpellLightGather(LampLight* out, int max, const float cam[3], const D3DMATRI
             const float d2 = rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2];
             if (d2 < 0.0025f || d2 > 400.0f * 400.0f)
                 continue;
-            const float abs[3] = { rel[0] + cam[0], rel[1] + cam[1], rel[2] + cam[2] };
+            float abs[3] = { rel[0] + cam[0], rel[1] + cam[1], rel[2] + cam[2] };
             if (!Finite3(abs))
                 continue;
+            // A named skill's casting hand (Shadow Bolt): three candidates — the raw vertex centroid (right
+            // when the client's particle quads are already in world yards), the draw's own matrix origin
+            // (right when the shader's constants are the model's), and the player's chest. The centroid wins
+            // when it sits at the player (within 5 yards); else the own origin when it is near the player
+            // (within 25 yards); else the player. The owner's first test: the own origin was 221 yards off.
+            if (st.hand && havePlayer)
+            {
+                auto dist = [](const float a[3], const float b[3]) {
+                    const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+                    return sqrtf(x * x + y * y + z * z);
+                };
+                const float dOwn = dist(abs, pp);
+                const float dAlt = Finite3(st.alt) ? dist(st.alt, pp) : 1e9f;
+                const char* chosen = "player";
+                if (dAlt < 5.0f)
+                {
+                    abs[0] = st.alt[0]; abs[1] = st.alt[1]; abs[2] = st.alt[2];
+                    chosen = "vertex centroid";
+                }
+                else if (dOwn < 25.0f)
+                    chosen = "own origin";
+                else
+                {
+                    abs[0] = pp[0]; abs[1] = pp[1]; abs[2] = pp[2];
+                }
+                if (g_cfg.spellabove.log && g_handPosLogs < 8)
+                {
+                    ++g_handPosLogs;
+                    Log("spelllight: hand light at (%.2f %.2f %.2f) from %s (own origin %.1f yd, centroid %.1f yd "
+                        "from the player)", abs[0], abs[1], abs[2], chosen, dOwn, dAlt < 1e8f ? dAlt : -1.0f);
+                }
+            }
             // One orb is drawn as several batches (geosets) in the same frame: merge those of one family.
             bool dup = false;
             for (int k = 0; k < nr && !dup; ++k)
@@ -1731,8 +1871,8 @@ void SpellLightReset()
     std::memset(g_pool, 0, sizeof(g_pool));
     g_lastLog = 0.0;
     g_lastPoolLog = 0.0;
-    g_noteLogs = 0;
-    g_missLogs = 0;
-    g_ffLogs = 0;
+    g_nSig = 0;
+    g_handLogs = 0;
+    g_handPosLogs = 0;
     std::memset(g_logged, 0, sizeof(g_logged));
 }
