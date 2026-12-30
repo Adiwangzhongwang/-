@@ -1,4 +1,4 @@
-// spelllight: 3D lights for spell effects (v1: Shadow Bolt, Drain Life).
+// spelllight: 3D lights for spell effects (v2: Shadow Bolt, Drain Life).
 //
 // The client draws a spell effect as ordinary additive world draws: fixed-function particles and ribbons
 // (a texture from spelltex.cpp's table), and M2 spell views (a model from spellgeo.cpp's table, drawn with
@@ -11,6 +11,21 @@
 //   missile   the flying projectile: one light, following its centre frame by frame
 //   beam      a channel beam between caster and target: the two farthest vertices are its ends, and
 //             SpellLightGather places several lights along the segment between them
+//
+// v2 (2026-12-31): v1 matched nothing in the owner's test, and said nothing about why. v2:
+//   - adds [spelllight] log = 1: every additive draw is fingerprinted once (kind, vertex count, shader or not,
+//     texture size/format and spelltex index, vertex buffer size/stride and spellgeo name, blend states) with
+//     the reason it did not match, and a 30 s stats line (draws, matches, tex index calls/locks/fails/skips,
+//     vertex buffer hashes, live lights, lights gathered).
+//   - the additive gate no longer requires ZWRITE off (the client may write depth); it logs what it saw.
+//   - geometry is hashed for every vertex buffer draw, shader or fixed-function, with the buffer's vertex
+//     count and (when the draw starts at vertex 0) the draw's vertex count.
+//   - a matched rule is logged before its vertices and camera are read, and a read failure is logged too.
+//   - matched draws of one frame are combined: the hand / missile light sits at the mean centre of all of
+//     them, the beam's ends are the farthest pair over the whole frame (so a ribbon drawn in pieces still
+//     gives one beam).
+//   - fixed-function particles drawn through DrawIndexedPrimitiveUP are read from vertex 0 (v1 offset the
+//     vertices by the minimum index).
 //
 // Each light fades in quickly and lingers a moment after its draw stops (so a gap of a frame or two between
 // draws does not make it blink). lampglow.cpp gathers them into its light list (LampLight kind 2) with the
@@ -43,6 +58,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 namespace
 {
@@ -62,6 +78,12 @@ namespace
     };
     constexpr int kSpellCount = static_cast<int>(sizeof(kSpells) / sizeof(kSpells[0]));
 
+    // Rule flags.
+    constexpr unsigned kNearPlayer = 1;   // the draw's centre must be within kHandRadius yards of the player
+    constexpr unsigned kAfterFire  = 2;   // only while the fire1a2 hand particles were seen in the last kFireWindow s
+    constexpr float    kHandRadius = 3.0f;
+    constexpr double   kFireWindow = 0.5;
+
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture name
     // (spelltex.cpp), optionally only at a vertex count (v0, or v0/v1: a draw or its vertex buffer).
     // v0 = 0: any vertex count (fixed-function particle quads).
@@ -72,20 +94,25 @@ namespace
         const char* geo;
         const char* tex;
         unsigned    v0, v1;
+        unsigned    flags;
         int         geoIdx = -2;   // resolved from the tables on first use: -2 unset, -1 absent
         int         texIdx = -2;
     };
     Rule kRules[] = {
-        // Shadow Bolt: the precast hand particles (dark texture fire1a2) and the flying bolt model.
-        { 0, kHand,    nullptr, "fire1a2", 0, 0 },
-        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0, 0 },
-        // Drain Life: the channel beam model, or its fixed-function ribbon (ribbonne1, 26/34 vertices).
-        { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0, 0 },
-        { 1, kBeam,    nullptr, "ribbonne1", 26, 34 },
+        // Shadow Bolt: the precast hand particles (dark texture fire1a2), and as a fallback its 4-vertex
+        // shockwave10 quads only while fire1a2 is also around and only right at the player; the flying bolt.
+        { 0, kHand,    nullptr, "fire1a2", 0, 0, 0 },
+        { 0, kHand,    nullptr, "shockwave10", 4, 4, kNearPlayer | kAfterFire },
+        { 0, kMissile, "deathcoil_missile.m2", nullptr, 0, 0, 0 },
+        // Drain Life: the channel beam model, or its fixed-function ribbon (ribbonne1, any vertex count).
+        { 1, kBeam,    "lifedrain_missile.m2", nullptr, 0, 0, 0 },
+        { 1, kBeam,    nullptr, "ribbonne1", 0, 0, 0 },
     };
     constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
     bool g_tablesReady = false;
     bool g_ruleLogged[kRuleCount] = {};
+    int  g_fireIdx = -2;
+    double g_fireSeen = -1e9;
 
     void ResolveTables()
     {
@@ -116,6 +143,7 @@ namespace
                     Log("spelllight: texture %s is not in the spelltex table", R.tex);
             }
         }
+        g_fireIdx = kRules[0].texIdx;
     }
 
     // --- the live lights ----------------------------------------------------------------------------
@@ -132,11 +160,18 @@ namespace
         int      spell = 0;
         int      role  = kHand;
         bool     beam  = false;
-        float    pos[3] = {};            // absolute world (hand, missile)
-        float    a[3] = {}, b[3] = {};   // absolute world: the beam's two ends
+        float    pos[3] = {};            // absolute world (hand, missile): this frame's mean centre
+        float    a[3] = {}, b[3] = {};   // absolute world: the beam's two ends (this frame's farthest pair)
         double   born = 0.0, seen = 0.0;
+        // this frame's accumulation
+        unsigned frame = 0;
+        float    sx = 0.0f, sy = 0.0f, sz = 0.0f;   // hand / missile: sum of the draws' centres
+        int      sn = 0;
+        float    fa[3] = {}, fb[3] = {};            // beam: the farthest pair so far this frame
+        float    fbest = -1.0f;
     };
     Live g_live[kMaxSlots];
+    unsigned g_frameNo = 0;
 
     Live* SlotOf(int spell, int role)
     {
@@ -158,16 +193,56 @@ namespace
     }
 
     float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+
+    // --- diagnostics (v2) ---------------------------------------------------------------------------
+    unsigned g_nAdd = 0;                 // additive draws that passed the gate
+    unsigned g_nGate = 0;                // draws seen at all (non-zero vertex count)
+    unsigned g_nTexNeg1 = 0, g_nTexNeg2 = 0, g_nNoTex = 0;
+    unsigned g_nVbHash = 0, g_nGeoFound = 0;
+    unsigned g_nMatched = 0, g_nRule[kRuleCount] = {};
+    unsigned g_nPtsFail = 0, g_nCamFail = 0, g_nNearFail = 0, g_nNoSlot = 0;
+    unsigned g_nGathered = 0;
+    unsigned g_diagLogged = 0;
+    std::unordered_map<unsigned long long, double> g_diagSeen;
+
+    void DiagDraw(const char* kind, UINT nv, UINT pc, bool vs, bool up, UINT vbVerts, UINT stride, int geo,
+                  IDirect3DBaseTexture9* tex, UINT tw, UINT th, unsigned fmt, int ti, DWORD blend, DWORD src,
+                  DWORD dst, DWORD zw, const char* verdict)
+    {
+        if (!g_cfg.spelllight.log || g_diagLogged >= 600)
+            return;
+        // One line per distinct signature per 3 s.
+        unsigned long long k = 1469598103934665603ULL;
+        auto mix = [&](unsigned long long v) { k ^= v; k *= 1099511628211ULL; };
+        mix(nv); mix(vbVerts); mix(static_cast<unsigned long long>(geo + 2)); mix(ti >= 0 ? ti : ti == -1 ? 1000001ULL : 1000002ULL);
+        mix(vs ? 1 : 0); mix(up ? 1 : 0); mix(tw); mix(th); mix(fmt); mix(blend); mix(src); mix(dst); mix(zw);
+        mix(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tex)));
+        const double now = Now();
+        auto it = g_diagSeen.find(k);
+        if (it != g_diagSeen.end() && now - it->second < 3.0)
+            return;
+        if (g_diagSeen.size() > 4000)
+            g_diagSeen.clear();
+        g_diagSeen[k] = now;
+        ++g_diagLogged;
+        Log("spelllight: draw %s nv=%u pc=%u %s%s vb=%u stride=%u geo=%s tex=%p %ux%u fmt=%u spelltex=%d(%s) "
+            "blend=%u src=%u dst=%u zw=%u -> %s",
+            kind, nv, pc, vs ? "shader" : "fixed", up ? " UP" : "", vbVerts, stride,
+            geo >= 0 ? SpellGeoName(geo) : "-", tex, tw, th, fmt, ti,
+            ti >= 0 ? SpellTexName(ti) : ti == -1 ? "not a spell texture" : "deferred", blend, src, dst, zw, verdict);
+    }
 }
 
 void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv, const void* up, UINT upStride)
 {
     if (!dev || !g_cfg.master || !g_cfg.spelllight.enabled || !nv)
         return;
+    ++g_nGate;
     auto* d = dev->lpVtbl;
 
-    // Only additive draws that write no depth: every spell effect the client draws.
-    DWORD blend = 0, dst = 0, op = D3DBLENDOP_ADD, zw = 1;
+    // Additive draws: blend on, ADD, destination ONE. Depth writes are allowed (logged, not filtered):
+    // v1 dropped every draw that wrote depth.
+    DWORD blend = 0, dst = 0, op = D3DBLENDOP_ADD, zw = 1, src = 0;
     d->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &blend);
     if (!blend)
         return;
@@ -178,65 +253,108 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     if (op != D3DBLENDOP_ADD)
         return;
     d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
-    if (zw)
-        return;
+    d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
+    ++g_nAdd;
 
     ResolveTables();
+    const double now = Now();
+
+    // Fixed-function UP draws start at vertex 0 of the array the client handed us (v1 offset them by the
+    // minimum index, which is an index into that array, not a vertex offset).
+    if (up)
+        first = 0;
 
     // The draw's texture (spelltex.cpp's table).
     IDirect3DBaseTexture9* tex = nullptr;
     if (FAILED(d->GetTexture(dev, 0, &tex)))
         tex = nullptr;
     const int ti = tex ? SpellTexIndex(tex) : -1;
+    UINT tw = 0, th = 0;
+    unsigned fmt = 0;
     if (tex)
-        tex->lpVtbl->Release(tex);
+    {
+        if (tex->lpVtbl->GetType(tex) == D3DRTYPE_TEXTURE)
+        {
+            D3DSURFACE_DESC td = {};
+            auto* t2 = reinterpret_cast<IDirect3DTexture9*>(tex);
+            if (SUCCEEDED(t2->lpVtbl->GetLevelDesc(t2, 0, &td)))
+                tw = td.Width, th = td.Height, fmt = static_cast<unsigned>(td.Format);
+        }
+        else
+            ++g_nNoTex;
+    }
+    if (!tex)
+        ++g_nNoTex;
+    else if (ti == -1)
+        ++g_nTexNeg1;
+    else if (ti == -2)
+        ++g_nTexNeg2;
+    if (g_fireIdx >= 0 && ti == g_fireIdx)
+        g_fireSeen = now;   // the Shadow Bolt hand particles are around
 
-    // The draw's vertex shader and, for a model drawn from a vertex buffer, its geometry (spellgeo.cpp's table).
+    // The draw's vertex shader and, for a draw from a vertex buffer, its geometry (spellgeo.cpp's table).
     IDirect3DVertexShader9* vs = nullptr;
     if (FAILED(d->GetVertexShader(dev, &vs)))
         vs = nullptr;
     int geo = -1;
-    unsigned vbVerts = 0;
-    if (vs && !up)
+    unsigned vbVerts = 0, vbStride = 0;
+    if (!up)
     {
         IDirect3DVertexBuffer9* vb = nullptr;
         UINT off = 0, stride = 0;
         if (SUCCEEDED(d->GetStreamSource(dev, 0, &vb, &off, &stride)) && vb)
         {
             D3DVERTEXBUFFER_DESC vd = {};
-            if (stride && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)))
+            if (stride >= 12 && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)))
             {
                 vbVerts = vd.Size / stride;
+                vbStride = stride;
                 if (vbVerts)
+                {
                     geo = SpellAboveGeoOfVB(vb, vbVerts, stride);
+                    // A buffer larger than the model: the draw's own vertices, when it starts at vertex 0.
+                    if (geo < 0 && first == 0 && nv != vbVerts && nv <= vbVerts)
+                        geo = SpellAboveGeoOfVB(vb, nv, stride);
+                }
             }
             vb->lpVtbl->Release(vb);
         }
+        ++g_nVbHash;
     }
+    if (geo >= 0)
+        ++g_nGeoFound;
 
-    int rule = -1;
-    for (int r = 0; r < kRuleCount && rule < 0; ++r)
+    // Which rules fit this draw.
+    int cand[kRuleCount];
+    int nc = 0;
+    for (int r = 0; r < kRuleCount; ++r)
     {
         const Rule& R = kRules[r];
+        bool hit = false;
         if (R.geoIdx >= 0 && geo == R.geoIdx)
-        {
-            rule = r;
-            break;
-        }
-        if (R.texIdx >= 0 && ti == R.texIdx)
+            hit = true;
+        if (!hit && R.texIdx >= 0 && ti == R.texIdx)
         {
             if (!R.v0)
+                hit = true;
+            else
             {
-                rule = r;
-                break;
+                auto countOk = [&](unsigned v) { return v && (v == R.v0 || (R.v1 && v == R.v1)); };
+                hit = countOk(nv) || countOk(vbVerts);
             }
-            auto countOk = [&](unsigned v) { return v && (v == R.v0 || (R.v1 && v == R.v1)); };
-            if (countOk(nv) || countOk(vbVerts))
-                rule = r;
         }
+        if (!hit)
+            continue;
+        if ((R.flags & kAfterFire) && now - g_fireSeen >= kFireWindow)
+            continue;
+        cand[nc++] = r;
     }
-    if (rule < 0)
+    if (nc == 0)
     {
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, vs != nullptr,
+                 up != nullptr, vbVerts, vbStride, geo, tex, tw, th, fmt, ti, blend, src, dst, zw, "no rule");
+        if (tex)
+            tex->lpVtbl->Release(tex);
         if (vs)
             vs->lpVtbl->Release(vs);
         return;
@@ -260,22 +378,71 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     const bool hadVs = vs != nullptr;
     if (vs)
         vs->lpVtbl->Release(vs);
+    if (tex)
+        tex->lpVtbl->Release(tex);
     if (!ok || np <= 0)
+    {
+        ++g_nPtsFail;
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, hadVs,
+                 up != nullptr, vbVerts, vbStride, geo, nullptr, tw, th, fmt, ti, blend, src, dst, zw,
+                 "MATCH but LampDrawPoints read no vertex");
         return;
+    }
+
+    // The draw's own centre (camera-relative).
+    float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+    for (int i = 0; i < np; ++i)
+    {
+        cx += pts[i * 3];
+        cy += pts[i * 3 + 1];
+        cz += pts[i * 3 + 2];
+    }
+    cx /= static_cast<float>(np);
+    cy /= static_cast<float>(np);
+    cz /= static_cast<float>(np);
+
     float cam[3];
-    if (!ClientCamera(cam))
+    const bool haveCam = ClientCamera(cam);
+    float player[3];
+    const bool havePlayer = ClientPlayer(player, nullptr);
+
+    // Pick the first candidate whose flags pass.
+    int rule = -1;
+    for (int i = 0; i < nc; ++i)
+    {
+        const Rule& R = kRules[cand[i]];
+        if (R.flags & kNearPlayer)
+        {
+            if (!havePlayer || !haveCam)
+                continue;
+            const float dx = cx + cam[0] - player[0], dy = cy + cam[1] - player[1], dz = cz + cam[2] - player[2];
+            if (dx * dx + dy * dy + dz * dz > kHandRadius * kHandRadius)
+            {
+                ++g_nNearFail;
+                continue;
+            }
+        }
+        rule = cand[i];
+        break;
+    }
+    if (rule < 0)
+    {
+        DiagDraw(indexed ? (up ? "DrawIndexedUP" : "DrawIndexed") : (up ? "DrawUP" : "Draw"), nv, 0, hadVs,
+                 up != nullptr, vbVerts, vbStride, geo, nullptr, tw, th, fmt, ti, blend, src, dst, zw,
+                 "rule candidate rejected by its flags (not near the player, or not after fire1a2)");
         return;
+    }
 
     const Rule& R = kRules[rule];
     const SpellDef& S = kSpells[R.spell];
-    const double now = Now();
     const char* roleName = R.role == kHand ? "hand" : R.role == kMissile ? "missile" : "beam";
-
+    ++g_nMatched;
+    ++g_nRule[rule];
     if (!g_ruleLogged[rule])
     {
         g_ruleLogged[rule] = true;
         Log("spelllight: %s %s matched by %s (geo %s, tex %s): %u verts, %d points read, %s draw",
-            S.name, roleName, R.geoIdx >= 0 ? "model" : "texture",
+            S.name, roleName, R.geoIdx >= 0 && geo == R.geoIdx ? "model" : "texture",
             geo >= 0 ? SpellGeoName(geo) : "-", ti >= 0 ? SpellTexName(ti) : "-", nv, np,
             hadVs ? "shader" : "fixed-function");
     }
@@ -285,21 +452,37 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         if (now - lastLog > 0.5)
         {
             lastLog = now;
-            Log("spelllight: %s %s: %u verts, %d points read at camera-relative (%.1f %.1f %.1f)", S.name, roleName,
-                nv, np, pts[0], pts[1], pts[2]);
+            Log("spelllight: %s %s: %u verts, %d points read, centre camera-relative (%.1f %.1f %.1f)", S.name,
+                roleName, nv, np, cx, cy, cz);
         }
+    }
+    if (!haveCam)
+    {
+        ++g_nCamFail;
+        Log("spelllight: %s %s matched, but the camera could not be read: no light placed", S.name, roleName);
+        return;
     }
 
     Live* L = SlotOf(R.spell, R.role);
     if (!L)
+    {
+        ++g_nNoSlot;
         return;
+    }
     if (L->seen <= 0.0 || now - L->seen >= kFadeOut)
         L->born = now;   // a new cast after the last one faded
     L->seen = now;
+    if (L->frame != g_frameNo)
+    {
+        L->frame = g_frameNo;
+        L->sx = L->sy = L->sz = 0.0f;
+        L->sn = 0;
+        L->fbest = -1.0f;
+    }
 
     if (R.role == kBeam)
     {
-        // The two farthest vertices are the beam's ends.
+        // This draw's two farthest vertices; the beam is the farthest pair over the whole frame.
         int ia = 0, ib = np > 1 ? 1 : 0;
         float best = -1.0f;
         for (int i = 0; i < np; ++i)
@@ -310,27 +493,32 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                 const float d2 = dx * dx + dy * dy + dz * dz;
                 if (d2 > best) { best = d2; ia = i; ib = j; }
             }
-        if (best < 0.25f)
-            ib = ia;
+        if (best > L->fbest)
+        {
+            L->fbest = best;
+            for (int c = 0; c < 3; ++c)
+            {
+                L->fa[c] = pts[ia * 3 + c] + cam[c];
+                L->fb[c] = pts[ib * 3 + c] + cam[c];
+            }
+        }
         for (int c = 0; c < 3; ++c)
         {
-            L->a[c] = pts[ia * 3 + c] + cam[c];
-            L->b[c] = pts[ib * 3 + c] + cam[c];
+            L->a[c] = L->fa[c];
+            L->b[c] = L->fb[c];
         }
         L->beam = true;
     }
     else
     {
-        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-        for (int i = 0; i < np; ++i)
-        {
-            cx += pts[i * 3];
-            cy += pts[i * 3 + 1];
-            cz += pts[i * 3 + 2];
-        }
-        L->pos[0] = cx / static_cast<float>(np) + cam[0];
-        L->pos[1] = cy / static_cast<float>(np) + cam[1];
-        L->pos[2] = cz / static_cast<float>(np) + cam[2];
+        // The mean centre of every matched draw of this frame (a hand is many small particle quads).
+        L->sx += cx + cam[0];
+        L->sy += cy + cam[1];
+        L->sz += cz + cam[2];
+        ++L->sn;
+        L->pos[0] = L->sx / static_cast<float>(L->sn);
+        L->pos[1] = L->sy / static_cast<float>(L->sn);
+        L->pos[2] = L->sz / static_cast<float>(L->sn);
         L->beam = false;
     }
 }
@@ -424,6 +612,7 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
             add(L.pos, col, scol, 1.3f);
         }
     }
+    g_nGathered += static_cast<unsigned>(n);
     return n;
 }
 
@@ -440,10 +629,42 @@ bool SpellLightActive()
 
 void SpellLightFrameBegin()
 {
+    ++g_frameNo;
     const double now = Now();
     for (Live& L : g_live)
         if (L.used && now - L.seen >= kFadeOut + 0.3)
             L.used = false;
+
+    // Every 30 s: what the last 30 s saw. Counters are then cleared.
+    static double lastStats = 0.0;
+    if (lastStats <= 0.0)
+        lastStats = now;
+    if (now - lastStats >= 30.0)
+    {
+        lastStats = now;
+        unsigned ts[6] = {};
+        double tms = 0.0;
+        SpellTexStats(ts, &tms);
+        int live = 0;
+        for (const Live& L : g_live)
+            if (L.used && now - L.seen < kFadeOut)
+                ++live;
+        if (g_nGate || g_nAdd || g_nMatched || g_nGathered)
+        {
+            Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
+                "vb %u geo hits %u; tex none %u not-spell %u deferred %u; matched %u (hand %u/%u missile %u beam %u/%u), "
+                "read fails %u, flag rejects %u, camera fails %u, no slot %u; live lights %d, gathered %u",
+                g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, g_nNoTex,
+                g_nTexNeg1, g_nTexNeg2, g_nMatched, g_nRule[0], g_nRule[1], g_nRule[2], g_nRule[3], g_nRule[4],
+                g_nPtsFail, g_nNearFail, g_nCamFail, g_nNoSlot, live, g_nGathered);
+        }
+        g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
+        g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
+        for (unsigned& r : g_nRule)
+            r = 0;
+        if (g_diagSeen.size() > 2000)
+            g_diagSeen.clear();
+    }
 }
 
 void SpellLightReset()
@@ -453,4 +674,12 @@ void SpellLightReset()
     for (bool& b : g_ruleLogged)
         b = false;
     g_tablesReady = false;
+    g_fireIdx = -2;
+    g_fireSeen = -1e9;
+    g_diagSeen.clear();
+    g_diagLogged = 0;
+    g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
+    g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = 0;
+    for (unsigned& r : g_nRule)
+        r = 0;
 }
