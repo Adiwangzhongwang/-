@@ -243,10 +243,10 @@ struct VolumeSettings
     float density      = 0.012f;     // how much the air scatters, per yard (Light Density, in thousandths)
     // v17 (2027-01-01): Tyndall effect (丁达尔效应), the Sky page slider comfyTyndall, 0..300 %: the sun's
     // shafts in the air. Where the line of sight is broken by shade (a beam) the air's sun scattering is
-    // multiplied by tyndall / 100 x kTyndallBoost; where the whole line of sight is in sun (open air, no
-    // beam) it stays at the plain value, so open sunlit air is not washed out. 0 = no shafts in the air
-    // (the open-air glow stays), 100 = the tuned forest beams, up to 300 = three times that. Visible from
-    // any angle: the shafts are in the world (the shadow map), not a screen effect.
+    // multiplied by 1 + tyndall / 100 x kTyndallBoost; where the whole line of sight is in sun (open air,
+    // no beam) it stays at 1, so open sunlit air is not washed out. Additive, so 0 = exactly the plain
+    // march (the v15 look) everywhere; 100 = the tuned forest beams (about 11x in the beams); 300 = three
+    // times that. Visible from any angle: the shafts are in the world (the shadow map), not a screen effect.
     float tyndall      = 100.0f;
     float maxDistance  = 190.0f;     // yards along each line of sight (the shadow map's reach)
     int   steps        = 64;        // samples along each line of sight: more holds up over a long
