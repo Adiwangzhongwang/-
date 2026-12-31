@@ -1,8 +1,8 @@
 diff --git a/src/server/game/Entities/Player/Player.cpp b/src/server/game/Entities/Player/Player.cpp
-index 6915a82..9dfb029 100644
+index d08a788..5fcb565 100644
 --- a/src/server/game/Entities/Player/Player.cpp
 +++ b/src/server/game/Entities/Player/Player.cpp
-@@ -14739,6 +14739,9 @@ void Player::TradeCancel(bool sendback, TradeStatus status /*= TRADE_STATUS_CANC
+@@ -14869,6 +14869,9 @@ void Player::TradeCancel(bool sendback, TradeStatus status /*= TRADE_STATUS_CANC
      {
          Player* trader = m_trade->GetTrader();
  
@@ -12,7 +12,7 @@ index 6915a82..9dfb029 100644
          if (sendback)
              GetSession()->SendCancelTrade(status);
  
-@@ -14767,6 +14770,7 @@ void Player::UpdateTradeState()
+@@ -14897,6 +14900,7 @@ void Player::UpdateTradeState()
      if (!trader->m_trade || trader->m_trade->GetTrader() != this)
      {
          // the partner is no longer in this trade, only our side is left
@@ -20,7 +20,7 @@ index 6915a82..9dfb029 100644
          GetSession()->SendCancelTrade(TRADE_STATUS_CANCELLED);
          delete m_trade;
          m_trade = nullptr;
-@@ -14774,9 +14778,15 @@ void Player::UpdateTradeState()
+@@ -14904,9 +14908,15 @@ void Player::UpdateTradeState()
      }
  
      if (!trader->IsInWorld())
@@ -37,7 +37,7 @@ index 6915a82..9dfb029 100644
  
  void Player::InitiateTrade(Player* trader)
 diff --git a/src/server/game/Handlers/TradeHandler.cpp b/src/server/game/Handlers/TradeHandler.cpp
-index 2edc06b..493b757 100644
+index a54ad89..1a24559 100644
 --- a/src/server/game/Handlers/TradeHandler.cpp
 +++ b/src/server/game/Handlers/TradeHandler.cpp
 @@ -261,6 +261,10 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPackets::Trade::AcceptTrade& acc
@@ -51,7 +51,7 @@ index 2edc06b..493b757 100644
      // set before checks for propertly undo at problems (it already set in to client)
      my_trade->SetAccepted(true);
  
-@@ -609,7 +613,10 @@ void WorldSession::HandleCancelTradeOpcode(WorldPackets::Trade::CancelTrade& /*c
+@@ -626,7 +630,10 @@ void WorldSession::HandleCancelTradeOpcode(WorldPackets::Trade::CancelTrade& /*c
  {
      // sent also after LOGOUT COMPLETE
      if (_player)                                             // needed because STATUS_LOGGEDIN_OR_RECENTLY_LOGGOUT
@@ -62,7 +62,7 @@ index 2edc06b..493b757 100644
  }
  
  void WorldSession::HandleInitiateTradeOpcode(WorldPackets::Trade::InitiateTrade& initiateTrade)
-@@ -756,6 +763,9 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
+@@ -773,6 +780,9 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
      if (!my_trade)
          return;
  
@@ -72,9 +72,9 @@ index 2edc06b..493b757 100644
      WorldPackets::Trade::TradeStatus info;
      // invalid slot number
      if (setTradeItem.TradeSlot >= TRADE_SLOT_COUNT)
-@@ -769,6 +779,13 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
-     Item* item = _player->GetItemByPos(setTradeItem.PackSlot, setTradeItem.ItemSlotInPack);
-     if (!item || (setTradeItem.TradeSlot != TRADE_SLOT_NONTRADED && !item->CanBeTraded(false, true)))
+@@ -787,6 +797,13 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPackets::Trade::SetTradeItem& s
+     if (!item || (setTradeItem.TradeSlot != TRADE_SLOT_NONTRADED && !item->CanBeTraded(false, true))
+         || (Player::IsBankPos(item->GetPos()) && !CanUseBank()))
      {
 +        TC_LOG_INFO("playerbot.v2", "[trade_dbg] {} set trade slot {} refused (item {} tradable {}) -> CANCELLED",
 +            _player->GetName(), uint32(setTradeItem.TradeSlot), item ? item->GetEntry() : 0, item ? int(item->CanBeTraded(false, true)) : -1);
