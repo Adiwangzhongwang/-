@@ -545,6 +545,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // turned down at night by [night] strength.
         const float cosMax = cosf(r.maxAngle * 0.01745329f);
         s.fade = powf(Sat((vs[2] - cosMax) / (1.0f - cosMax > 1e-4f ? 1.0f - cosMax : 1e-4f)), r.viewFalloff);
+        // v16: the Tyndall dial lifts the view-angle fade: from 100 % on the shafts are drawn at every
+        // angle (the off-screen entry point and the antisolar gather in Finish take over), below 100 %
+        // they blend from the old fade toward full. 0 is handled by RunIfWanted (no rays at all).
+        const float tyn = r.tyndall * 0.01f;
+        if (tyn > 0.0f)
+            s.fade += (1.0f - s.fade) * Sat(tyn);
         s.fade *= Sat(1.0f + dir[2] / 0.087f) * NightScale();
         if (s.fade <= 0.001f)
             return false;
@@ -789,8 +795,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
         d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
+        // v16: the Tyndall dial widens the mask around the sun's entry point (the whole screen casts from
+        // 100 % on) and lowers the brightness floor, so the dim night sky casts from the moons too.
+        const float tyn = r.tyndall * 0.01f;
+        const float tynCap = tyn > 3.0f ? 3.0f : tyn;
+        const float maskRadius = r.radius * (1.0f + 0.5f * tynCap);
+        const float maskFloor = r.threshold * (1.0f - 0.75f * Sat(tyn));
         const float maskC[12] = {
-            sun.ex, sun.ey, 1.0f / (r.radius > 0.05f ? r.radius : 0.05f), r.threshold,
+            sun.ex, sun.ey, 1.0f / (maskRadius > 0.05f ? maskRadius : 0.05f), maskFloor,
             0.0f, static_cast<float>(bbW) / static_cast<float>(bbH), r.relThreshold, r.falloff,
             0.25f / g_rw, 0.25f / g_rh, 0.0f, 0.0f,
         };
@@ -889,7 +901,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // already close to white, and the shafts over dark trees are faint averages, so doubling them was
         // still faint. Squared, the low end stays fine and the top end reaches far brighter shafts.
         const float dial     = r.strength * 0.01f;
-        const float exposure = dial * dial * r.maxExposure * sun.fade;
+        // v16: the Tyndall dial multiplies the exposure (0 = off, 100 = the old full strength at the sun).
+        const float exposure = dial * dial * r.maxExposure * sun.fade * (r.tyndall > 0.0f ? tyn : 0.0f);
         const DWORD col = r.color;
         float gain[4] = { ((col >> 16) & 0xFF) / 255.0f * exposure,
                           ((col >>  8) & 0xFF) / 255.0f * exposure,
@@ -946,7 +959,7 @@ namespace
     bool RunIfWanted(IDirect3DDevice9* dev)
     {
         const RaysSettings& r = g_cfg.rays;
-        if (!r.enabled || !g_on || g_failed || (r.strength <= 0.0f && !r.debugView))
+        if (!r.enabled || !g_on || g_failed || ((r.strength <= 0.0f || r.tyndall <= 0.0f) && !r.debugView))
             return false;
 
         IDirect3DSurface9* bb = nullptr;
@@ -1004,7 +1017,7 @@ void RaysBeforeClouds(IDirect3DDevice9* dev)
 {
     const RaysSettings& r = g_cfg.rays;
     if (!(r.skyOnly || r.debugView == 3) || g_skyCaptured || !r.enabled || !g_on || g_failed ||
-        (r.strength <= 0.0f && !r.debugView))
+        ((r.strength <= 0.0f || r.tyndall <= 0.0f) && !r.debugView))
         return;
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
