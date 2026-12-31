@@ -545,7 +545,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // turned down at night by [night] strength.
         const float cosMax = cosf(r.maxAngle * 0.01745329f);
         s.fade = powf(Sat((vs[2] - cosMax) / (1.0f - cosMax > 1e-4f ? 1.0f - cosMax : 1e-4f)), r.viewFalloff);
-        // v16: the Tyndall dial lifts the view-angle fade: from 100 % on the shafts are drawn at every
+        // v16 (2027-01-01): the Tyndall dial lifts the view-angle fade: from 100 % on the shafts are drawn at every
         // angle (the off-screen entry point and the antisolar gather in Finish take over), below 100 %
         // they blend from the old fade toward full. 0 is handled by RunIfWanted (no rays at all).
         const float tyn = r.tyndall * 0.01f;
@@ -795,7 +795,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
         d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
-        // v16: the Tyndall dial widens the mask around the sun's entry point (the whole screen casts from
+        // v16 (2027-01-01): the Tyndall dial widens the mask around the sun's entry point (the whole screen casts from
         // 100 % on) and lowers the brightness floor, so the dim night sky casts from the moons too.
         const float tyn = r.tyndall * 0.01f;
         const float tynCap = tyn > 3.0f ? 3.0f : tyn;
@@ -901,7 +901,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // already close to white, and the shafts over dark trees are faint averages, so doubling them was
         // still faint. Squared, the low end stays fine and the top end reaches far brighter shafts.
         const float dial     = r.strength * 0.01f;
-        // v16: the Tyndall dial multiplies the exposure (0 = off, 100 = the old full strength at the sun).
+        // v16 (2027-01-01): the Tyndall dial multiplies the exposure (0 = off, 100 = the old full strength at the sun).
         const float exposure = dial * dial * r.maxExposure * sun.fade * (r.tyndall > 0.0f ? tyn : 0.0f);
         const DWORD col = r.color;
         float gain[4] = { ((col >> 16) & 0xFF) / 255.0f * exposure,
