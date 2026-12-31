@@ -135,8 +135,8 @@ float4 gW    : register(c17);       // follow, 1 / lowDepth, lowGround, water
 float4 gFg   : register(c18);       // the fog's phase anisotropy (Fog Toward the Sun), its glow along the horizon, the
                                     // water's horizon (the sine of its height from level, below negative), the sea's
                                     // height from the camera
-float4 gTyn   : register(c19);      // v17 (2027-01-01): the Tyndall shafts: multiplier of the air's sun scattering
-                                    // where the line of sight is broken by shade (0 = none); 1 = the plain value
+float4 gTyn   : register(c19);      // v17 (2027-01-01): the Tyndall shafts: added to 1 on the air's sun scattering
+                                    // where the line of sight is broken by shade (0 = plain scattering)
 
 // The patches at P (camera-relative): 1 on average; 0..2 at patchiness 1.
 float Patches(float3 P)
@@ -375,11 +375,12 @@ float4 main(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR
     // The same for the distance, which is capped where 16-bit floats still hold it.
     // v17 (2027-01-01): the Tyndall effect ([volume] tyndall, comfyTyndall): the sun's shafts in the air. A
     // line of sight broken by shade (a share in sun below 0.8) is a beam: its air's sun scattering is
-    // multiplied by gTyn.x (0 = none, 100 % = kTyndallBoost times the plain scattering). A line of sight in
-    // sun along its whole length is open air, not a beam: it keeps the plain value, so open sunlit air is
-    // not washed out. The shafts live in the world (the shadow map), so they show from every angle.
+    // multiplied by 1 + gTyn.x (0 = the plain scattering, 100 % = kTyndallBoost times more). A line of sight
+    // in sun along its whole length is open air, not a beam: it keeps the plain value, so open sunlit air
+    // is not washed out. Additive, so tyndall 0 is exactly the plain march (the v15 look) everywhere. The
+    // shafts live in the world (the shadow map), so they show from every angle.
     float share  = acc * gL.y;
-    float tynMul = lerp(1.0, gTyn.x, 1.0 - smoothstep(0.80, 0.98, share));
+    float tynMul = 1.0 + gTyn.x * (1.0 - smoothstep(0.80, 0.98, share));
     float v     = sun * tynMul * phase + sunF * phaseF;
     v   = (v >= 0.0) ? min(v, 15.9) : 0.0;   // capped, not zeroed: the glow round the sun can pass 16 (2026-10-08)
     amb = (amb >= 0.0 && amb < 16.0) ? amb : 0.0;
