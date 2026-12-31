@@ -241,6 +241,13 @@ struct VolumeSettings
     float strength     = 20.0f;     // the dial, 0..100
     float maxIntensity = 3.0f;      // gain at 100
     float density      = 0.012f;     // how much the air scatters, per yard (Light Density, in thousandths)
+    // v17 (2027-01-01): Tyndall effect (丁达尔效应), the Sky page slider comfyTyndall, 0..300 %: the sun's
+    // shafts in the air. Where the line of sight is broken by shade (a beam) the air's sun scattering is
+    // multiplied by tyndall / 100 x kTyndallBoost; where the whole line of sight is in sun (open air, no
+    // beam) it stays at the plain value, so open sunlit air is not washed out. 0 = no shafts in the air
+    // (the open-air glow stays), 100 = the tuned forest beams, up to 300 = three times that. Visible from
+    // any angle: the shafts are in the world (the shadow map), not a screen effect.
+    float tyndall      = 100.0f;
     float maxDistance  = 190.0f;     // yards along each line of sight (the shadow map's reach)
     int   steps        = 64;        // samples along each line of sight: more holds up over a long
                                     // maxDistance, where a thin canopy can fall between two samples.
@@ -440,13 +447,6 @@ struct RaysSettings
     // The rest describes the look and is not scaled by it.
     float strength    = 40.0f;
     float maxExposure = 5.7f;
-
-    // v16 (2027-01-01): the 丁达尔效应 slider of the Sky page (comfyTyndall, 0..300 %). 0 = no rays at
-    // all; 100 = the brightness the rays had looking straight at the sun, now at any view angle; up to
-    // 300 = three times that. Above 0 it also lifts the view-angle fade (maxAngle no longer hides the
-    // shafts), widens the mask radius around the sun's entry point so the whole screen casts, and lowers
-    // the casting floor so the night sky casts from the moons too.
-    float tyndall     = 100.0f;
 
     // A pixel casts rays when it is within relThreshold of the brightest pixel in the frame (so the
     // sky gaps in a dim, foggy forest cast as surely as the sky beside the sun), and above threshold,
