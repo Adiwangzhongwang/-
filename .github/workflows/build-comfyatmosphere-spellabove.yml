@@ -27,6 +27,12 @@ name: build-comfyatmosphere-spellabove
 # v16 (2027-01-01): Tyndall effect slider (丁达尔效应, comfyTyndall / [rays] tyndall, 0..300 %) in the
 # Sky page: lifts the view-angle fade (beams from any angle), widens the mask and lowers the
 # casting floor (night sky casts too), and multiplies the exposure.
+# v17 (2027-01-01): v16's screen-space rays change is reverted (rays.cpp back to v15: the radial blur
+# only when looking toward the sun/moon). The Tyndall slider now drives the volumetric light's
+# world-space shafts instead ([volume] tyndall / comfyTyndall, 0..300 %): where the line of sight is
+# broken by shade (a beam, share in sun below ~0.8) the air's sun scattering is multiplied by
+# tyndall/100 x 10 (100 = tuned forest beams, 300 = three times that, 0 = no shafts); open sunlit air
+# keeps the plain value so it is not washed out. Visible from every angle, day and night.
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -190,15 +196,16 @@ jobs:
           grep -n "beam texture re-hashed" comfyatmosphere/src/spelllight.cpp
           grep -n "SpellTexRecheck" comfyatmosphere/src/spelllight.cpp
           grep -n "tw == 256 && th == 64" comfyatmosphere/src/spelllight.cpp
-          # v16: Tyndall effect slider and any-angle rays.
-          grep -n "tyndall" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/rays.cpp
+          # v17 (2027-01-01): Tyndall shafts in the volumetric light; rays.cpp back to v15 (no tyndall).
+          grep -n "tyndall" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/cvars.cpp comfyatmosphere/src/volume.cpp
+          grep -n "v17 (2027-01-01)" comfyatmosphere/src/config.h comfyatmosphere/src/config.cpp comfyatmosphere/src/cvars.cpp comfyatmosphere/src/volume.cpp comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua comfyatmosphere/comfyatmos.ini
           grep -n "comfyTyndall" comfyatmosphere/src/cvars.cpp comfyatmosphere/comfyatmos.ini comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
-          grep -n "v16 (2027-01-01)" comfyatmosphere/src/rays.cpp comfyatmosphere/src/config.h comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua comfyatmosphere/comfyatmos.ini
-          grep -n "s.fade += (1.0f - s.fade) \* Sat(tyn)" comfyatmosphere/src/rays.cpp
-          grep -n "maskFloor" comfyatmosphere/src/rays.cpp
-          grep -n "maskRadius" comfyatmosphere/src/rays.cpp
-          grep -n "r.tyndall <= 0.0f" comfyatmosphere/src/rays.cpp
+          grep -n "gTyn" comfyatmosphere/src/volume.cpp
+          grep -n "kTyndallBoost" comfyatmosphere/src/volume.cpp
+          grep -n "tynMul" comfyatmosphere/src/volume.cpp
+          grep -n "s.volume.tyndall" comfyatmosphere/src/cvars.cpp
           grep -n "COMFYATMOSPHERE_TYNDALL" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
+          if grep -n "tyndall" comfyatmosphere/src/rays.cpp; then echo "rays.cpp still has v16 tyndall"; exit 1; fi
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
