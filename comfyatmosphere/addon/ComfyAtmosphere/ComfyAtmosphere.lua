@@ -143,6 +143,7 @@ COMFYATMOSPHERE_RAYS           = "阳光光束";
 COMFYATMOSPHERE_RAYS_STRENGTH  = "光束强度";
 COMFYATMOSPHERE_RAYS_SOFTEN    = "光束柔和度";
 COMFYATMOSPHERE_RAYS_SMOOTH    = "光束平滑";
+COMFYATMOSPHERE_TYNDALL        = "丁达尔效应";
 COMFYATMOSPHERE_DEBUG_VIEW     = "调试视图";
 COMFYATMOSPHERE_NIGHT_STRENGTH = "夜间强度";
 COMFYATMOSPHERE_NIGHT_DARKNESS = "夜间黑暗度";
@@ -1637,6 +1638,20 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		-- v16 (2027-01-01): the Tyndall effect slider. comfyatmos.dll reads it as [rays] tyndall (percent):
+		-- 0 = no rays; 100 = the brightness the rays had looking at the sun, now from any view angle (the
+		-- view-angle fade is lifted and the mask covers the whole screen); up to 300 = stronger.
+		name = "COMFYATMOSPHERE_TYNDALL",
+		desc = "丁达尔效应（阳光/月光穿过树叶与云隙的光束）的强度。0 为关闭；100 与正对太阳时一样亮，但无论朝哪个方向看都能看到光束；最高 300 更明显。",
+		type = "slider",
+		cvar = "comfyTyndall",
+		dependency = { "comfyRays", "1" },
+		minval = 0,
+		maxval = 300,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
 		name = "COMFYATMOSPHERE_RAYS_SOFTEN",
 		desc = "越高，光束来源的光越模糊，使树叶后的光束更稳定。越低光束越锐利。",
 		type = "slider",
@@ -2396,7 +2411,7 @@ local WINDOW_SECTIONS = {
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",
 	               "comfyShadowNear" } },
-	{ "天空", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyNightStrength",
+	{ "天空", { "comfyRays", "comfyRaysStrength", "comfyTyndall", "comfyRaysSoften", "comfyRaysSmooth", "comfyNightStrength",
 	           "comfyNightDarkness", "comfyNightKeepSpells", "comfyRainDarkness", "comfyMoonlight" } },
 	{ "云", { "comfyClouds", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudPuffiness", "comfyCloudScale",
 	              "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudSpeed", "comfyCloudTransition",
