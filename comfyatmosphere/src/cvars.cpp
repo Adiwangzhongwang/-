@@ -115,7 +115,7 @@ namespace
                 // Spell lights (spelllight v8, 2026-12-31): the "技能光照" checkbox and its three sliders in
                 // the 灯光 page: [spelllight] enabled / intensity / surface / reach.
                 kSpellLight, kSpellLightGlow, kSpellLightSurface, kSpellLightReach,
-                // v17 (2027-01-01): Tyndall effect, the "丁达尔效应" slider in the 天空 page, [volume] tyndall (0..300 %).
+                // v17 (2027-01-01): Tyndall effect, the "丁达尔效应" slider in the 天空 page, [volume] tyndall (0..300 %); 0 = v15.
                 kTyndall,
                 kKnobs };
 
