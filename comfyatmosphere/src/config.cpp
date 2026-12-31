@@ -455,6 +455,7 @@ void LoadSettings(const wchar_t* ini)
 
     s.rays.enabled      = GetB(kRays, L"enabled",      s.rays.enabled,      ini);
     s.rays.strength     = Clamp(GetF(kRays, L"strength",     s.rays.strength,     ini), 0.0f, 100.0f);
+    s.rays.tyndall      = Clamp(GetF(kRays, L"tyndall",      s.rays.tyndall,      ini), 0.0f, 300.0f);
     s.rays.maxExposure  = Clamp(GetF(kRays, L"maxExposure",  s.rays.maxExposure,  ini), 0.0f, 20.0f);
     s.rays.threshold    = Clamp(GetF(kRays, L"threshold",    s.rays.threshold,    ini), 0.0f, 0.99f);
     s.rays.relThreshold = Clamp(GetF(kRays, L"relThreshold", s.rays.relThreshold, ini), 0.0f, 0.99f);
