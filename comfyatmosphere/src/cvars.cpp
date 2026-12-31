@@ -115,6 +115,8 @@ namespace
                 // Spell lights (spelllight v8, 2026-12-31): the "技能光照" checkbox and its three sliders in
                 // the 灯光 page: [spelllight] enabled / intensity / surface / reach.
                 kSpellLight, kSpellLightGlow, kSpellLightSurface, kSpellLightReach,
+                // Tyndall effect (2027-01-01): the "丁达尔效应" slider in the 天空 page, [rays] tyndall (0..300 %).
+                kTyndall,
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -306,6 +308,8 @@ namespace
         "comfySpellLightGlow",
         "comfySpellLightSurface",
         "comfySpellLightReach",
+        // Tyndall effect (2027-01-01): [rays] tyndall, percent (0..300).
+        "comfyTyndall",
     };
 
     // The Debug View slider: one number for every effect's debug view, so a view is one move in the
@@ -457,6 +461,7 @@ namespace
         case kClouds:         snprintf(out, cap, "%d", s.sky.clouds ? 1 : 0); break;
         case kRays:           snprintf(out, cap, "%d", s.rays.enabled ? 1 : 0); break;
         case kRaysStrength:   snprintf(out, cap, "%.0f", s.rays.strength); break;
+        case kTyndall:        snprintf(out, cap, "%.0f", s.rays.tyndall); break;   // percent
         case kVolumeQuality:  snprintf(out, cap, "%d", s.volume.quality); break;
         case kNightStrength:  snprintf(out, cap, "%.0f", s.night.strength); break;
         case kRaysSoften:     snprintf(out, cap, "%.0f", s.rays.soften); break;
@@ -631,6 +636,7 @@ namespace
         if (c[kClouds].seen)         s.sky.clouds      = c[kClouds].value != 0.0f;
         if (c[kRays].seen)           s.rays.enabled    = c[kRays].value != 0.0f;
         if (c[kRaysStrength].seen)   s.rays.strength   = Clamp(c[kRaysStrength].value, 0.0f, 100.0f);
+        if (c[kTyndall].seen)        s.rays.tyndall    = Clamp(c[kTyndall].value, 0.0f, 300.0f);
         if (c[kNightStrength].seen)  s.night.strength  = Clamp(c[kNightStrength].value, 0.0f, 100.0f);
         if (c[kRaysSoften].seen)     s.rays.soften     = Clamp(c[kRaysSoften].value, 0.0f, 16.0f);
         if (c[kRaysSmooth].seen)     s.rays.smooth     = Clamp(c[kRaysSmooth].value * 0.01f, 0.0f, 0.9f);
