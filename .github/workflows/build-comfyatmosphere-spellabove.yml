@@ -33,6 +33,9 @@ name: build-comfyatmosphere-spellabove
 # broken by shade (a beam, share in sun below ~0.8) the air's sun scattering is multiplied by
 # tyndall/100 x 10 (100 = tuned forest beams, 300 = three times that, 0 = no shafts); open sunlit air
 # keeps the plain value so it is not washed out. Visible from every angle, day and night.
+# v17b (2027-01-01): the shaft multiplier is additive (1 + tyndall/100 x 10 where shade breaks the
+# line of sight), so tyndall 0 is exactly the plain march (the v15 look) everywhere; 100 = about 11x
+# in the beams.
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -203,6 +206,7 @@ jobs:
           grep -n "gTyn" comfyatmosphere/src/volume.cpp
           grep -n "kTyndallBoost" comfyatmosphere/src/volume.cpp
           grep -n "tynMul" comfyatmosphere/src/volume.cpp
+          grep -n "1.0 + gTyn.x \* (1.0 - smoothstep(0.80, 0.98, share))" comfyatmosphere/src/volume.cpp
           grep -n "s.volume.tyndall" comfyatmosphere/src/cvars.cpp
           grep -n "COMFYATMOSPHERE_TYNDALL" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           if grep -n "tyndall" comfyatmosphere/src/rays.cpp; then echo "rays.cpp still has v16 tyndall"; exit 1; fi
