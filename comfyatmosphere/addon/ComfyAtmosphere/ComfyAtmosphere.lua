@@ -1638,14 +1638,16 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
-		-- v16 (2027-01-01): the Tyndall effect slider. comfyatmos.dll reads it as [rays] tyndall (percent):
-		-- 0 = no rays; 100 = the brightness the rays had looking at the sun, now from any view angle (the
-		-- view-angle fade is lifted and the mask covers the whole screen); up to 300 = stronger.
+		-- v17 (2027-01-01): the Tyndall effect slider, now the volumetric light's shafts: comfyatmos.dll
+		-- reads it as [volume] tyndall (percent). 0 = no shafts in the air; 100 = the tuned forest beams
+		-- (the air's sunlight x10 where the line of sight is broken by shade, plain in open sun); up to
+		-- 300 = three times that. The shafts live in the world (the shadow map), so any view angle shows
+		-- them. Needs the volumetric light (comfyVolume).
 		name = "COMFYATMOSPHERE_TYNDALL",
-		desc = "丁达尔效应（阳光/月光穿过树叶与云隙的光束）的强度。0 为关闭；100 与正对太阳时一样亮，但无论朝哪个方向看都能看到光束；最高 300 更明显。",
+		desc = "丁达尔效应（阳光/月光穿过树叶、树冠与云隙洒下的光柱）的强度。0 为关闭；100 为默认的林间光束；最高 300 更明显。光柱是三维体积光，无论朝哪个方向看都能看到。",
 		type = "slider",
 		cvar = "comfyTyndall",
-		dependency = { "comfyRays", "1" },
+		dependency = { "comfyVolume", "1" },
 		minval = 0,
 		maxval = 300,
 		step = 5,
