@@ -441,6 +441,13 @@ struct RaysSettings
     float strength    = 40.0f;
     float maxExposure = 5.7f;
 
+    // v16 (2027-01-01): the 丁达尔效应 slider of the Sky page (comfyTyndall, 0..300 %). 0 = no rays at
+    // all; 100 = the brightness the rays had looking straight at the sun, now at any view angle; up to
+    // 300 = three times that. Above 0 it also lifts the view-angle fade (maxAngle no longer hides the
+    // shafts), widens the mask radius around the sun's entry point so the whole screen casts, and lowers
+    // the casting floor so the night sky casts from the moons too.
+    float tyndall     = 100.0f;
+
     // A pixel casts rays when it is within relThreshold of the brightest pixel in the frame (so the
     // sky gaps in a dim, foggy forest cast as surely as the sky beside the sun), and above threshold,
     // an absolute floor that keeps a dark cave's dim lights from streaking.
