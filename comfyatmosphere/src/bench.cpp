@@ -810,7 +810,8 @@ void FrameLogFrame(double frameSeconds)
         CalibrateEnd();
         ShadowTiming(false);
         FrameLogReport();
-        CVarsNotice("Frame log done. The results are in Logs\\comfyatmos.log.");
+        // No chat line here: the frame log also runs on its own while the player swims (comfyatmos.cpp), and
+        // the report is in Logs\comfyatmos.log.
     }
 }
 
