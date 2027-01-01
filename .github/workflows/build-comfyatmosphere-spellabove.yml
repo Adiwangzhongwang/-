@@ -39,6 +39,11 @@ name: build-comfyatmosphere-spellabove
 # v18 (2027-01-02): the frame log's chat line ("Frame log done. The results are in Logs\comfyatmos.log.")
 # is gone (bench.cpp FrameLogFrame): the log also runs on its own while the player swims, so no chat
 # notice any more; the report is still written to Logs\comfyatmos.log.
+# v19 (2027-01-02): spell lights placed at the model origin (the old spell light's orb: first bone
+# c31..c33.w through c2..c5 and inverse camera view-projection, lamps.cpp LampShaderOrigin) instead of the
+# mesh's vertex mean (which sat at the caster's chest for the hand and wobbled on missile curves), and
+# eased toward that target with their own velocity (spelllight.cpp EaseLight: no lag in a straight line,
+# turns and arcs rounded).
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -216,6 +221,12 @@ jobs:
           # v18 (2027-01-02): no chat line when the frame log finishes (it also runs by itself while swimming).
           grep -n "No chat line here" comfyatmosphere/src/bench.cpp
           if grep -n "Frame log done" comfyatmosphere/src/bench.cpp; then echo "bench.cpp still has the frame log notice"; exit 1; fi
+          # v19 (2027-01-02): model-origin placement and eased spell light positions.
+          grep -n "v16 (2027-01-02)" comfyatmosphere/src/spelllight.cpp
+          grep -n "LampShaderOrigin" comfyatmosphere/src/lamps.h comfyatmosphere/src/lamps.cpp comfyatmosphere/src/spelllight.cpp
+          grep -n "LiveTarget" comfyatmosphere/src/spelllight.cpp
+          grep -n "EaseLight" comfyatmosphere/src/spelllight.cpp
+          grep -n "kOriginMax" comfyatmosphere/src/spelllight.cpp
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
