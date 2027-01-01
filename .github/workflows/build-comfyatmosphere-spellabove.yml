@@ -36,6 +36,9 @@ name: build-comfyatmosphere-spellabove
 # v17b (2027-01-01): the shaft multiplier is additive (1 + tyndall/100 x 10 where shade breaks the
 # line of sight), so tyndall 0 is exactly the plain march (the v15 look) everywhere; 100 = about 11x
 # in the beams.
+# v18 (2027-01-02): the frame log's chat line ("Frame log done. The results are in Logs\comfyatmos.log.")
+# is gone (bench.cpp FrameLogFrame): the log also runs on its own while the player swims, so no chat
+# notice any more; the report is still written to Logs\comfyatmos.log.
 # v13 (2026-12-31): fireball impact burst (lingering fire-trail) dropped: the missile light fades at the
 # impact and the next missile's light follows the missile.
 # v12 (2026-12-31): only the player's own cast lights up; other units' spell effects never light up
@@ -210,6 +213,9 @@ jobs:
           grep -n "s.volume.tyndall" comfyatmosphere/src/cvars.cpp
           grep -n "COMFYATMOSPHERE_TYNDALL" comfyatmosphere/addon/ComfyAtmosphere/ComfyAtmosphere.lua
           if grep -n "tyndall" comfyatmosphere/src/rays.cpp; then echo "rays.cpp still has v16 tyndall"; exit 1; fi
+          # v18 (2027-01-02): no chat line when the frame log finishes (it also runs by itself while swimming).
+          grep -n "No chat line here" comfyatmosphere/src/bench.cpp
+          if grep -n "Frame log done" comfyatmosphere/src/bench.cpp; then echo "bench.cpp still has the frame log notice"; exit 1; fi
           echo "source verified"
 
       - name: Configure (CMake, Win32 / MSVC)
