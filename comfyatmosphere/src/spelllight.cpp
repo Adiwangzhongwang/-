@@ -1496,13 +1496,14 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return;
     }
 
-    // v20: the hand / missile light's place. A spell model drawn with a vertex shader (the ice, arcane,
-    // wrath and lightning hand models and the missile models) is placed by the client at the caster's hand
-    // attachment or at the bolt: its first bone's origin (LampDrawOrigin, c31.w..c33.w through c2..c5 and
-    // the camera) is the model's place, while the mean of its vertices is not (a two-handed race's hand
-    // model sits between the two hands, at the chest). Fixed-function particle hands (the fire hand's
-    // flamelicksmall, the shadow hand's fire1a2) have no bone: they keep the vertex mean. Beams (role
-    // kBeam) are never placed here: v20 leaves the beam spells exactly as they were.
+    // v20: the hand light's place. A hand spell model drawn with a vertex shader (the ice, arcane, wrath
+    // and lightning hand models, and the shadow hand's model draw) is placed by the client at the caster's
+    // hand attachment: its first bone's origin (LampDrawOrigin, c31.w..c33.w through c2..c5 and the
+    // camera) is the model's place, while the mean of its vertices is not (a two-handed race's hand model
+    // sits between the two hands, at the chest). Fixed-function particle hands (the fire hand's
+    // flamelicksmall, the shadow hand's fire1a2) have no bone: they keep the vertex mean. Only role kHand
+    // is placed here: missiles and beams keep their v18 placement untouched (v19's mistake was to let a
+    // model origin win on the fireball missile, whose light then went dark).
     float wx = 0.0f, wy = 0.0f, wz = 0.0f;
     bool fromOrigin = false;
     if (role != kBeam)
@@ -1510,7 +1511,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         wx = cx + cam[0];
         wy = cy + cam[1];
         wz = cz + cam[2];
-        if (hadVs && (role == kHand || (R.flags & kCore)))
+        if (hadVs && role == kHand)
         {
             float o[3];
             if (LampDrawOrigin(dev, ld, o))
@@ -1641,7 +1642,7 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         }
         if (R.flags & kCore)
         {
-            L->csx += wx;   // v20: the bolt's root bone when the bolt is a model, else its vertex centre
+            L->csx += wx;   // v20: the hand model's root bone origin when placed by it, else the draw's centre
             L->csy += wy;
             L->csz += wz;
             ++L->csn;
