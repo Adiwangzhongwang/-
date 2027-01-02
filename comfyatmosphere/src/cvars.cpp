@@ -945,8 +945,29 @@ void CVarsAfterLoad()
     Apply(g_cfg);
 }
 
+// v22 (2027-01-03): comfyCast read once a frame instead of by CVarsPoll's 0.2 s poll only. The owner's test:
+// after a cast, waiting 3 s (past kCastGrace, 2.5 s) before the next cast brought the light's late start back,
+// while chained casts were instant; the log showed "--- player cast: 愤怒 ---" (this read) right before
+// "spelllight: cast state -> Wrath", so the 0.2 s poll was what delayed the first cast of every chain.
+void CVarsCastPoll()
+{
+    if (!g_cast)
+        return;
+    DWORD cstr = 0;
+    char cast[96];
+    if (SafeCopy(reinterpret_cast<uintptr_t>(g_cast) + 0x20, &cstr, 4) && cstr &&
+        SafeString(cstr, cast, sizeof(cast)) && strcmp(cast, g_castLast) != 0)
+    {
+        strcpy_s(g_castLast, cast);
+        strcpy_s(g_castName, cast);
+        if (cast[0])
+            Log("--- player cast: %s ---", cast);
+    }
+}
+
 bool CVarsPoll()
 {
+    CVarsCastPoll();   // v22: every frame, not only when the 0.2 s poll below is due
     if (g_gaveUp || !g_haveBase)
         return false;
 
@@ -1001,21 +1022,8 @@ bool CVarsPoll()
         Log("--- control: %s = %s ---", kNames[k], buf);
     }
 
-    // The player's cast (spelllight v8): comfyCast's string, logged when it changes.
-    if (g_cast)
-    {
-        DWORD cstr = 0;
-        char cast[96];
-        if (SafeCopy(reinterpret_cast<uintptr_t>(g_cast) + 0x20, &cstr, 4) && cstr &&
-            SafeString(cstr, cast, sizeof(cast)) && strcmp(cast, g_castLast) != 0)
-        {
-            strcpy_s(g_castLast, cast);
-            strcpy_s(g_castName, cast);
-            if (cast[0])
-                Log("--- player cast: %s ---", cast);
-        }
-    }
-
+    // The player's cast (spelllight v8): comfyCast's string, logged when it changes. v22: read every frame
+    // in CVarsCastPoll above (and before SpellLightFrameBegin in comfyatmos.cpp), not here.
     // Notices waiting for chat.
     if (!g_notices.empty())
     {
