@@ -18,3 +18,8 @@ void CVarsControlsText(std::string& out);
 // The spell the local player is casting or channeling (the addon's comfyCast, spelllight v8), or "" when none
 // is known. spelllight.cpp uses it to tell apart spells that share a hand texture or the SoulBeam beam.
 const char* CVarsCastName();
+// v22 (2027-01-03): read comfyCast once a frame, called before SpellLightFrameBegin. It was read only by
+// CVarsPoll's 0.2 s poll, so after the cast state had gone none (kCastGrace, 2.5 s) the first press of a
+// spell waited for the next poll before spelllight.cpp knew it: the light trailed the first cast and every
+// cast after a pause, while chained casts were instant. Now the state is read on the frame comfyCast changes.
+void CVarsCastPoll();
