@@ -395,6 +395,11 @@ namespace
     void*    g_cast = nullptr;              // comfyCast
     char     g_castLast[96] = {};
     char     g_castName[96] = {};
+    // v24 (diagnostic, 2027-01-03): comfyCastProbe, written by the addon with stage markers ("use:1:闪电箭",
+    // "csbn:...", "hooks:true:true:true"); each change is logged with the wall clock, to see where the
+    // addon's key-press path stops (the v23 test showed comfyCast only changing ~290 ms after the press).
+    void*    g_castProbe = nullptr;         // comfyCastProbe
+    char     g_castProbeLast[256] = {};
 
     intptr_t Slide()
     {
@@ -933,6 +938,9 @@ namespace
             g_cast = registerFn("comfyCast", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
         if (!g_cast)
             Log("could not register CVar comfyCast: spell lights cannot tell shared spell effects apart");
+        g_castProbe = lookup("comfyCastProbe");
+        if (!g_castProbe)
+            g_castProbe = registerFn("comfyCastProbe", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
         Log("in-game controls: %d CVars registered, %.1f s after the client's Lua came up", kKnobs,
             Now() - g_luaSince);
     }
@@ -962,6 +970,19 @@ void CVarsCastPoll()
         strcpy_s(g_castName, cast);
         if (cast[0])
             Log("--- player cast: %s --- (at %s)", cast, WallClock());   // v23: wall clock for the timing test
+    }
+    // v24 (diagnostic): the addon's stage markers, logged with the wall clock.
+    if (g_castProbe)
+    {
+        DWORD pstr = 0;
+        char probe[256];
+        if (SafeCopy(reinterpret_cast<uintptr_t>(g_castProbe) + 0x20, &pstr, 4) && pstr &&
+            SafeString(pstr, probe, sizeof(probe)) && strcmp(probe, g_castProbeLast) != 0)
+        {
+            strcpy_s(g_castProbeLast, probe);
+            if (probe[0])
+                Log("--- cast probe: %s --- (at %s)", probe, WallClock());
+        }
     }
 }
 
