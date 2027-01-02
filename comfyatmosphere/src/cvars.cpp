@@ -961,7 +961,7 @@ void CVarsCastPoll()
         strcpy_s(g_castLast, cast);
         strcpy_s(g_castName, cast);
         if (cast[0])
-            Log("--- player cast: %s ---", cast);
+            Log("--- player cast: %s --- (at %s)", cast, WallClock());   // v23: wall clock for the timing test
     }
 }
 
