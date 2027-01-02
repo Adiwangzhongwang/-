@@ -3524,8 +3524,32 @@ end
 -- Health Funnel, and a priest's Mind Flay / a mage's Arcane Missiles are named directly; every other
 -- channel is "channel:other". A channel keeps its name through a SPELLCAST_STOP and is only cleared by
 -- SPELLCAST_CHANNEL_STOP / the other stop events.
+--
+-- v21 (2027-01-03): the light no longer waits for the server's SPELLCAST_START: on a high-latency server
+-- that event arrives one round trip after the key press, so the glow trailed the cast. comfyCast is now
+-- also written at the press itself, by wrapping the three Lua entry points this client's cast paths go
+-- through (checked in patch.MPQ's FrameXML):
+--   UseAction(slot, ...)          action bar keys (Bindings.xml -> ActionButtonUp -> UseAction), action
+--                                 bar clicks (ActionBarFrame.xml OnClick -> UseAction), macros /use
+--   CastSpellByName(name, ...)    macros /cast and the /cast chat command (ChatFrame.lua SlashCmdList)
+--   CastSpell(id, bookType)       spellbook / pet spell buttons (SpellBookFrame.lua SpellButton_OnClick)
+-- The spell name of an action slot is read from a hidden GameTooltip (GameTooltip:SetAction, the call the
+-- action button's own tooltip uses); a macro slot's tooltip shows the macro name, but the macro's /cast
+-- then calls CastSpellByName in the same press, so the nested call names the real spell and the wrapper's
+-- tooltip name is dropped (castSerial). A press that only enters "click a target" mode (SpellIsTargeting)
+-- has not cast anything yet and is left to the event. A name is also stripped of a rank suffix
+-- ("Fireball(Rank 1)", "火球术(等级 1)") because the DLL knows the bare spell name.
+-- The events stay and now confirm or correct the local guess: SPELLCAST_START / CHANNEL_START replace it
+-- with the server's (a warlock channel becomes channel:warlock as before), STOP / FAILED / INTERRUPTED /
+-- CHANNEL_STOP clear it. A STOP within 0.3 s of a guess is the previous cast's late STOP and is ignored
+-- while the guess waits. A guess no event has confirmed within 3 s (a cast the client refused before
+-- sending anything) is cleared by the frame's OnUpdate. The brief light of a failed cast is intended: the
+-- owner wants it to show that the spell could not be cast.
 local castFrame = CreateFrame("Frame");
 local castChanneling = false;
+local castSerial = 0;            -- bumped by every local guess: a nested cast call inside a wrapper wins
+local castLocalPending = false;  -- a local guess no server event has confirmed or cleared yet
+local castLocalAge = 0;
 local function CastNameFromArgs(a, b)
 	if type(a) == "string" and a ~= "" then
 		return a;
@@ -3563,6 +3587,95 @@ local function ChannelCastName()
 	end
 	return "channel:other";
 end
+-- v21: "Fireball(Rank 1)" / "火球术(等级 1)" / "火球术（等级 1）" -> the bare spell name the DLL matches.
+local function NormalizeCastName(name)
+	if type(name) ~= "string" then
+		return nil;
+	end
+	local cut = string.find(name, "(", 1, true);
+	if cut then
+		name = string.sub(name, 1, cut - 1);
+	end
+	cut = string.find(name, "\239\188\136", 1, true);   -- the full-width "（" (UTF-8 EF BC 88)
+	if cut then
+		name = string.sub(name, 1, cut - 1);
+	end
+	name = string.gsub(name, "^%s*(.-)%s*$", "%1");
+	if name == "" then
+		return nil;
+	end
+	return name;
+end
+-- v21: the spell (or macro / item) name of an action slot, from a hidden GameTooltip of our own.
+local castScan = nil;
+local function CastScanActionName(slot)
+	if type(slot) ~= "number" or slot < 1 then
+		return nil;
+	end
+	if not castScan then
+		castScan = CreateFrame("GameTooltip", "ComfyCastScanTooltip", nil, "GameTooltipTemplate");
+		castScan:SetOwner(WorldFrame, "ANCHOR_NONE");
+	end
+	if castScan.ClearLines then
+		castScan:ClearLines();
+	end
+	if not castScan:SetAction(slot) then
+		castScan:Hide();
+		return nil;
+	end
+	local text = getglobal("ComfyCastScanTooltipTextLeft1");
+	local name = text and text:GetText();
+	castScan:Hide();
+	return NormalizeCastName(name);
+end
+-- v21: write the guessed name now; the events below confirm or clear it.
+local function SetCastLocal(name)
+	if not name then
+		return;
+	end
+	if not HasCVar("comfyCast") then
+		return;
+	end
+	castSerial = castSerial + 1;
+	castLocalPending = true;
+	castLocalAge = 0;
+	SetCVar("comfyCast", name);
+end
+-- v21: a press that only put the client into "click a target" mode is not a cast yet.
+local function CastIsTargeting()
+	return SpellIsTargeting and SpellIsTargeting();
+end
+-- v21: the press hooks. They run before the client's own Lua paths, which resolve these globals at call time.
+local castOriginalUseAction = UseAction;
+local castOriginalCastSpellByName = CastSpellByName;
+local castOriginalCastSpell = CastSpell;
+UseAction = function(slot, ...)
+	local name = CastScanActionName(slot);
+	local serial = castSerial;
+	castOriginalUseAction(slot, ...);
+	if name and castSerial == serial and not CastIsTargeting() then
+		SetCastLocal(name);
+	end
+end
+CastSpellByName = function(name, ...)
+	castOriginalCastSpellByName(name, ...);
+	if not CastIsTargeting() then
+		SetCastLocal(NormalizeCastName(name));
+	end
+end
+CastSpell = function(id, bookType, ...)
+	local name = nil;
+	if type(id) == "number" then
+		local ok, spellName = pcall(GetSpellName, id, bookType or "spell");
+		if ok then
+			name = NormalizeCastName(spellName);
+		end
+	end
+	castOriginalCastSpell(id, bookType, ...);
+	if name and not CastIsTargeting() then
+		SetCastLocal(name);
+	end
+end
 castFrame:RegisterEvent("SPELLCAST_START");
 castFrame:RegisterEvent("SPELLCAST_STOP");
 castFrame:RegisterEvent("SPELLCAST_FAILED");
@@ -3575,20 +3688,37 @@ castFrame:SetScript("OnEvent", function()
 	end
 	if event == "SPELLCAST_START" then
 		castChanneling = false;
+		castLocalPending = false;
 		SetCVar("comfyCast", CastNameFromArgs(arg1, arg2));
 	elseif event == "SPELLCAST_CHANNEL_START" then
 		castChanneling = true;
+		castLocalPending = false;
 		SetCVar("comfyCast", ChannelCastName());
 	elseif event == "SPELLCAST_STOP" then
-		if not castChanneling then
+		if not castChanneling and not (castLocalPending and castLocalAge < 0.3) then
+			castLocalPending = false;
 			SetCVar("comfyCast", "");
 		end
 	elseif event == "SPELLCAST_CHANNEL_STOP" then
 		castChanneling = false;
+		castLocalPending = false;
 		SetCVar("comfyCast", "");
 	else
 		castChanneling = false;
+		castLocalPending = false;
 		SetCVar("comfyCast", "");
+	end
+end);
+castFrame:SetScript("OnUpdate", function()
+	if not castLocalPending then
+		return;
+	end
+	castLocalAge = castLocalAge + arg1;
+	if castLocalAge > 3.0 then
+		castLocalPending = false;
+		if HasCVar("comfyCast") then
+			SetCVar("comfyCast", "");
+		end
 	end
 end);
 
