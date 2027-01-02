@@ -42,6 +42,12 @@ void LampsDraw(IDirect3DDevice9* dev, const LampDraw& d);       // a client draw
 // Reads up to maxPts vertices of a draw, transformed to camera-relative world the way the tracker places
 // its lights (fixed-function world matrix, or the shader's bones and clip matrix). For spelllight.cpp.
 bool LampDrawPoints(IDirect3DDevice9* dev, const LampDraw& d, float* outXYZ, int maxPts, int* count);
+// v20: the model's own origin for a shader draw whose shader skins through the bone registers (c31..): the
+// first bone's translation (c31.w, c32.w, c33.w) through the shader's clip matrix c2..c5 and the frame's
+// camera -> camera-relative world. A spell's hand / missile model is placed by the client at the caster's
+// hand attachment (or at the bolt), so this is the model's place, not the mean of its vertices. False for
+// fixed-function draws and shaders without bones (the emitter-only particle hands). For spelllight.cpp.
+bool LampDrawOrigin(IDirect3DDevice9* dev, const LampDraw& d, float out[3]);
 // A point in view space (x right, y up, z forward) -> camera-relative world, through this frame's view
 // rotation. The client's ribbon renderer draws its vertices in view space with an identity world matrix.
 bool LampViewToCamRel(const float p[3], float out[3]);
