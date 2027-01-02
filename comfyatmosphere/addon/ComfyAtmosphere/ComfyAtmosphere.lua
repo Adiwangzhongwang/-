@@ -3645,25 +3645,48 @@ end
 local function CastIsTargeting()
 	return SpellIsTargeting and SpellIsTargeting();
 end
+-- v22 (2027-01-03, diagnostic): stage markers for the key-press path. Each goes into the CVar comfyCastProbe
+-- and is flushed one a frame by castFrame's OnUpdate (the DLL reads a CVar once a frame); comfyatmos.dll logs
+-- each change with the wall clock ("--- cast probe: ... --- (at HH:MM:SS.mmm)"). No effect on comfyCast.
+local castProbeQueue = {};
+local castProbeSeq = 0;
+local castProbeHooksLogged = false;
+local function CastProbe(msg)
+	if not HasCVar("comfyCastProbe") then
+		return;
+	end
+	table.insert(castProbeQueue, msg);
+end
 -- v21: the press hooks. They run before the client's own Lua paths, which resolve these globals at call time.
 local castOriginalUseAction = UseAction;
 local castOriginalCastSpellByName = CastSpellByName;
 local castOriginalCastSpell = CastSpell;
-UseAction = function(slot, ...)
-	local name = CastScanActionName(slot);
+local castUseActionWrapper = function(slot, ...)
+	local ok, name = pcall(CastScanActionName, slot);
+	if not ok then
+		CastProbe("use-err:" .. string.sub(tostring(name), 1, 40));
+		name = nil;
+	end
+	CastProbe("use:" .. tostring(slot) .. ":" .. tostring(name) .. ":" .. tostring(CastIsTargeting()));
 	local serial = castSerial;
 	castOriginalUseAction(slot, ...);
+	CastProbe("use-after:" .. tostring(castSerial) .. ":" .. tostring(serial));
 	if name and castSerial == serial and not CastIsTargeting() then
 		SetCastLocal(name);
+		CastProbe("use-set:" .. tostring(name));
 	end
 end
-CastSpellByName = function(name, ...)
+UseAction = castUseActionWrapper;
+local castCastSpellByNameWrapper = function(name, ...)
+	CastProbe("csbn:" .. tostring(name));
 	castOriginalCastSpellByName(name, ...);
 	if not CastIsTargeting() then
 		SetCastLocal(NormalizeCastName(name));
+		CastProbe("csbn-set:" .. tostring(NormalizeCastName(name)));
 	end
 end
-CastSpell = function(id, bookType, ...)
+CastSpellByName = castCastSpellByNameWrapper;
+local castCastSpellWrapper = function(id, bookType, ...)
 	local name = nil;
 	if type(id) == "number" then
 		local ok, spellName = pcall(GetSpellName, id, bookType or "spell");
@@ -3671,11 +3694,14 @@ CastSpell = function(id, bookType, ...)
 			name = NormalizeCastName(spellName);
 		end
 	end
+	CastProbe("cs:" .. tostring(id) .. ":" .. tostring(name));
 	castOriginalCastSpell(id, bookType, ...);
 	if name and not CastIsTargeting() then
 		SetCastLocal(name);
+		CastProbe("cs-set:" .. tostring(name));
 	end
 end
+CastSpell = castCastSpellWrapper;
 castFrame:RegisterEvent("SPELLCAST_START");
 castFrame:RegisterEvent("SPELLCAST_STOP");
 castFrame:RegisterEvent("SPELLCAST_FAILED");
@@ -3710,6 +3736,18 @@ castFrame:SetScript("OnEvent", function()
 	end
 end);
 castFrame:SetScript("OnUpdate", function()
+	-- v22 (diagnostic): flush one stage marker a frame, and once (after every addon has loaded) record
+	-- whether the three wrappers are still the client's globals.
+	if table.getn(castProbeQueue) > 0 then
+		local msg = table.remove(castProbeQueue, 1);
+		castProbeSeq = castProbeSeq + 1;
+		if HasCVar("comfyCastProbe") then
+			SetCVar("comfyCastProbe", msg .. " #" .. castProbeSeq);
+		end
+	elseif not castProbeHooksLogged then
+		castProbeHooksLogged = true;
+		CastProbe("hooks:" .. tostring(UseAction == castUseActionWrapper) .. ":" .. tostring(CastSpellByName == castCastSpellByNameWrapper) .. ":" .. tostring(CastSpell == castCastSpellWrapper));
+	end
 	if not castLocalPending then
 		return;
 	end
