@@ -401,6 +401,7 @@ namespace
     constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
     bool g_tablesReady = false;
     bool g_ruleLogged[kRuleCount] = {};
+    bool g_ruleOriginLogged[kRuleCount] = {};   // v20: logged once when a rule first places its light by the root bone
     std::vector<unsigned> g_geoVerts;   // every vertex count the spellgeo table names, sorted
 
     bool GeoVertsKnown(unsigned v)
@@ -460,6 +461,7 @@ namespace
     constexpr int    kMaxPts   = 256;    // vertices read from a matched draw (a trail ribbon is 108..136 long)
     constexpr int    kBeamPts  = 8;      // the most lights along one beam
     constexpr float  kBeamStep = 2.8f;   // yards between them
+    constexpr float  kOriginFollow = 0.35f;   // v20: a root-bone sighting this near a held light of the spell is that light
 
     struct Live
     {
@@ -507,6 +509,38 @@ namespace
         for (Live& L : g_live)
             if (L.used && L.spell == spell && L.role == role)
                 return &L;
+        for (Live& L : g_live)
+            if (!L.used)
+            {
+                L = Live();
+                L.used = true;
+                L.spell = spell;
+                L.role = role;
+                L.born = Now();
+                L.seen = L.born;
+                return &L;
+            }
+        return nullptr;
+    }
+
+    // v20: a hand light placed by its model's root bone takes the slot of this spell whose last place is
+    // nearest the origin (within kOriginFollow yards): the two hands of a two-handed cast are two models at
+    // two origins and keep two lights, and the layers of one hand (one origin) share one slot. Without a
+    // slot near it, a free slot is taken, so a second hand may appear at any time.
+    Live* SlotOfAt(int spell, int role, float x, float y, float z)
+    {
+        Live* best = nullptr;
+        float bd = kOriginFollow * kOriginFollow;
+        for (Live& L : g_live)
+        {
+            if (!L.used || L.spell != spell || L.role != role || L.beam)
+                continue;
+            const float dx = L.pos[0] - x, dy = L.pos[1] - y, dz = L.pos[2] - z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= bd) { bd = d2; best = &L; }
+        }
+        if (best)
+            return best;
         for (Live& L : g_live)
             if (!L.used)
             {
@@ -885,6 +919,7 @@ namespace
     unsigned g_nRole[kSpellCount][3] = {};
     unsigned g_nPtsFail = 0, g_nCamFail = 0, g_nNearFail = 0, g_nNoSlot = 0;
     unsigned g_nStaticDrop = 0;          // v10: fire particles dropped as static world fires (braziers)
+    unsigned g_nOrigin = 0;              // v20: hand / missile draws placed by the model's root bone
     unsigned g_nGathered = 0;
     unsigned g_diagLogged = 0;
     unsigned g_diagWin = 0;                        // lines written in this 30 s window
@@ -1461,7 +1496,60 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         return;
     }
 
-    Live* L = SlotOf(spell, role);
+    // v20: the hand / missile light's place. A spell model drawn with a vertex shader (the ice, arcane,
+    // wrath and lightning hand models and the missile models) is placed by the client at the caster's hand
+    // attachment or at the bolt: its first bone's origin (LampDrawOrigin, c31.w..c33.w through c2..c5 and
+    // the camera) is the model's place, while the mean of its vertices is not (a two-handed race's hand
+    // model sits between the two hands, at the chest). Fixed-function particle hands (the fire hand's
+    // flamelicksmall, the shadow hand's fire1a2) have no bone: they keep the vertex mean. Beams (role
+    // kBeam) are never placed here: v20 leaves the beam spells exactly as they were.
+    float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+    bool fromOrigin = false;
+    if (role != kBeam)
+    {
+        wx = cx + cam[0];
+        wy = cy + cam[1];
+        wz = cz + cam[2];
+        if (hadVs && (role == kHand || (R.flags & kCore)))
+        {
+            float o[3];
+            if (LampDrawOrigin(dev, ld, o))
+            {
+                wx = o[0] + cam[0];
+                wy = o[1] + cam[1];
+                wz = o[2] + cam[2];
+                fromOrigin = true;
+                ++g_nOrigin;
+                if (!g_ruleOriginLogged[rule])
+                {
+                    g_ruleOriginLogged[rule] = true;
+                    Log("spelllight: %s %s: light placed by the model's root bone", S.name, roleName);
+                }
+            }
+        }
+        // The draw's place in the world. A hand is many small pieces: the mean centre of every matched draw
+        // of the frame. A missile's trail ribbon runs from the caster to the bolt, so its mean centre sits
+        // halfway down the trail: v5 put the light there and it trailed behind the bolt. A missile draw that
+        // is not the bolt itself (no kCore) therefore contributes its leading end, the vertex farthest from
+        // the player, which is at the bolt. The bolt's own draws (kCore) win over the trail when there are
+        // any.
+        if (!fromOrigin && role == kMissile && !(R.flags & kCore) && havePlayer)
+        {
+            int lead = 0;
+            float best = -1.0f;
+            for (int i = 0; i < np; ++i)
+            {
+                const float dx = pts[i * 3] + cam[0] - player[0], dy = pts[i * 3 + 1] + cam[1] - player[1],
+                            dz = pts[i * 3 + 2] + cam[2] - player[2];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > best) { best = d2; lead = i; }
+            }
+            wx = pts[lead * 3] + cam[0];
+            wy = pts[lead * 3 + 1] + cam[1];
+            wz = pts[lead * 3 + 2] + cam[2];
+        }
+    }
+    Live* L = fromOrigin ? SlotOfAt(spell, role, wx, wy, wz) : SlotOf(spell, role);
     if (!L)
     {
         ++g_nNoSlot;
@@ -1514,28 +1602,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     }
     else
     {
-        // The draw's place in the world. A hand is many small pieces: the mean centre of every matched draw
-        // of the frame. A missile's trail ribbon runs from the caster to the bolt, so its mean centre sits
-        // halfway down the trail: v5 put the light there and it trailed behind the bolt. A missile draw that
-        // is not the bolt itself (no kCore) therefore contributes its leading end, the vertex farthest from
-        // the player, which is at the bolt. The bolt's own draws (kCore) win over the trail when there are
-        // any.
-        float wx = cx + cam[0], wy = cy + cam[1], wz = cz + cam[2];
-        if (role == kMissile && !(R.flags & kCore) && havePlayer)
-        {
-            int lead = 0;
-            float best = -1.0f;
-            for (int i = 0; i < np; ++i)
-            {
-                const float dx = pts[i * 3] + cam[0] - player[0], dy = pts[i * 3 + 1] + cam[1] - player[1],
-                            dz = pts[i * 3 + 2] + cam[2] - player[2];
-                const float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > best) { best = d2; lead = i; }
-            }
-            wx = pts[lead * 3] + cam[0];
-            wy = pts[lead * 3 + 1] + cam[1];
-            wz = pts[lead * 3 + 2] + cam[2];
-        }
         // v10: the HD fireball / pyroblast missile is drawn as fire particles; the same textures are drawn
         // by every brazier and campfire. A spot that stays put for kStaticAfter seconds is a world fire.
         // v13: a fire-trail missile draw near a lingering fire (the fireball's impact burst, found in
@@ -1575,9 +1641,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         }
         if (R.flags & kCore)
         {
-            L->csx += cx + cam[0];
-            L->csy += cy + cam[1];
-            L->csz += cz + cam[2];
+            L->csx += wx;   // v20: the bolt's root bone when the bolt is a model, else its vertex centre
+            L->csy += wy;
+            L->csz += wz;
             ++L->csn;
         }
         const float* px = L->csn > 0 ? &L->csx : &L->sx;
@@ -1601,7 +1667,9 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
                     dp = sqrtf(dx * dx + dy * dy + dz * dz);
                 }
                 Log("spelllight: %s %s light placed by %s: %d draws this frame (%d core), %.1f yd from the player",
-                    S.name, roleName, L->csn > 0 ? "the bolt draw" : "the trail's leading end", L->sn, L->csn, dp);
+                    S.name, roleName,
+                    fromOrigin ? "the model's root bone" : L->csn > 0 ? "the bolt draw" : "the trail's leading end",
+                    L->sn, L->csn, dp);
             }
         }
     }
@@ -1849,13 +1917,13 @@ void SpellLightFrameBegin()
             }
             Log("spelllight: 30 s: %u draws, %u additive; tex calls %u hits %u locks %u fails %u skips %u (%.2f ms); "
                 "vb %u geo hits %u lock fails %u; tex none %u not-spell %u deferred %u; matched %u (%s), read fails %u, flag rejects "
-                "%u, static drops %u, camera fails %u, no slot %u; live lights %d, gathered %u",
+                "%u, static drops %u, camera fails %u, no slot %u, root bone %u; live lights %d, gathered %u",
                 g_nGate, g_nAdd, ts[0], ts[1], ts[2], ts[3], ts[4], tms, g_nVbHash, g_nGeoFound, SpellAboveVbLockFails(), g_nNoTex,
-                g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nStaticDrop, g_nCamFail, g_nNoSlot, live,
-                g_nGathered);
+                g_nTexNeg1, g_nTexNeg2, g_nMatched, by.c_str(), g_nPtsFail, g_nNearFail, g_nStaticDrop, g_nCamFail, g_nNoSlot,
+                g_nOrigin, live, g_nGathered);
         }
         g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
-        g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = 0;
+        g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = g_nOrigin = 0;
         for (auto& row : g_nRole)
             for (unsigned& r : row)
                 r = 0;
@@ -1869,6 +1937,8 @@ void SpellLightReset()
         L = Live();
     for (bool& b : g_ruleLogged)
         b = false;
+    for (bool& b : g_ruleOriginLogged)
+        b = false;
     g_tablesReady = false;
     g_watch = false;
     g_nightOn = 0.0f;
@@ -1876,7 +1946,7 @@ void SpellLightReset()
     g_diagLogged = 0;
     g_diagWin = 0;
     g_nGate = g_nAdd = g_nTexNeg1 = g_nTexNeg2 = g_nNoTex = g_nVbHash = g_nGeoFound = 0;
-    g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = 0;
+    g_nMatched = g_nPtsFail = g_nCamFail = g_nNearFail = g_nNoSlot = g_nGathered = g_nStaticDrop = g_nOrigin = 0;
     for (auto& row : g_nRole)
         for (unsigned& r : row)
             r = 0;
