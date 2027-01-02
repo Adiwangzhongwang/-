@@ -1368,6 +1368,27 @@ bool LampDrawPoints(IDirect3DDevice9* dev, const LampDraw& d, float* outXYZ, int
     return got > 0;
 }
 
+// v20: the model's own origin for a shader draw: the first bone's translation (c31.w, c32.w, c33.w, the
+// same bone register LampDrawPoints reads for the vertices) through the shader's clip matrix (c2..c5) and
+// the frame's camera. A spell's hand / missile model is placed by the client at the caster's hand
+// attachment (or at the bolt), so this point is where the game put the model, whatever the race's hand
+// pose; the mean of the model's vertices (LampDrawPoints) sits between the two hands of a two-handed cast.
+bool LampDrawOrigin(IDirect3DDevice9* dev, const LampDraw& d, float out[3])
+{
+    if (!dev || !d.vs || !out)
+        return false;
+    EnsureFrame();
+    if (!g_haveVP)
+        return false;
+    const ShaderInfo& sh = Analyse(d.vs);
+    if (!sh.bones)
+        return false;   // a fixed-function draw or a shader without the bone registers: no model origin
+    if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 256)))
+        return false;
+    const float origin[3] = { g_c[31 * 4 + 3], g_c[32 * 4 + 3], g_c[33 * 4 + 3] };
+    return ShaderToCamRel(origin, out);
+}
+
 // View space (x right, y up, z forward) -> camera-relative world. A point's view coordinates are
 // p_view = p_camRel * R (R the view rotation), so p_camRel = p_view * R^T: out[c] = sum_i p[i] * R[c][i].
 bool LampViewToCamRel(const float p[3], float out[3])
