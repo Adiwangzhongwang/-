@@ -1130,11 +1130,13 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     {
         const Rule& R = kRules[r];
         bool hit = false;
-        if (R.geoIdx >= 0 && geo == R.geoIdx)
+        // v25: the tables hold every archive version of a spell model/texture (patch-P's HD copy and the
+        // original the client falls back to without patch-P), so a rule names a resource, not one hash.
+        if (R.geo && geo >= 0 && strcmp(SpellGeoName(geo), R.geo) == 0)
             hit = true;
         if (!hit && R.hash && fp == R.hash)
             hit = true;
-        if (!hit && R.texIdx >= 0 && ti == R.texIdx)
+        if (!hit && R.tex && ti >= 0 && strcmp(SpellTexName(ti), R.tex) == 0)
         {
             if (!R.v0)
                 hit = true;
@@ -1474,7 +1476,8 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         g_ruleLogged[rule] = true;
         Log("spelllight: %s %s matched by %s (geo %s, tex %s, hash 0x%016llX): %u verts, %d points read, %s draw%s, "
             "%.1f yd from the player",
-            S.name, roleName, R.geoIdx >= 0 && geo == R.geoIdx ? "model" : R.hash ? "texture fingerprint" : "texture",
+            S.name, roleName,
+            R.geo && geo >= 0 && strcmp(SpellGeoName(geo), R.geo) == 0 ? "model" : R.hash ? "texture fingerprint" : "texture",
             geo >= 0 ? SpellGeoName(geo) : "-", ti >= 0 ? SpellTexName(ti) : "-", fp, nv, np,
             hadVs ? "shader" : "fixed-function", viewSpace ? " (view space)" : "", distPlayer);
     }
