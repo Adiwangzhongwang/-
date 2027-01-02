@@ -146,14 +146,6 @@
 //   re-hashes a 256x64 DXT1 texture (SpellTexRecheck, 0.25 s per object) before the rules read its
 //   fingerprint, and a Beam_Purple draw during a warlock channel is always Drain Soul (kPurpleBeam).
 //
-// v16 (2027-01-02): the light's place follows the model's own origin again (the old spell light's orb):
-//   the first bone's translation c31..c33.w through c2..c5 and the inverse camera view-projection
-//   (lamps.cpp LampShaderOrigin). The vertex mean sat nearer the caster's body (the hand light showed at
-//   the chest) and jittered as the model turned; the model origin is in the hand and on the bolt. Model
-//   draws contribute their origin, particles and ribbons their vertices as before. The hand and missile
-//   lights ease toward the frame's target with their own velocity (EaseLight): a straight flight has no
-//   lag, turns and arcs are rounded instead of jumping (the trail's leading end, the bolt's mean).
-//
 // [spelllight] enabled = 0 (or the checkbox off) leaves the game exactly as without this file.
 
 #define CINTERFACE
@@ -269,13 +261,6 @@ namespace
     constexpr double   kLingerLife   = 0.50;    // seconds a linger spot lives without a fire draw near it
     constexpr float    kStaticRadius = 1.0f;    // v10: yards around that spot
     constexpr int      kMaxStatic    = 8;       // v10: spots remembered per light
-    // v16: the light's place follows the model origin (the old spell light's orb) and eases there with
-    // its own velocity, so a straight flight does not lag and turns and arcs are rounded.
-    constexpr float    kOriginMax    = 8.0f;    // yards: a model origin farther than this from the draw's mesh is ignored
-    constexpr float    kSmoothHand   = 0.035f;  // seconds: position easing time constant (hand)
-    constexpr float    kSmoothMissile = 0.050f; // seconds: position easing time constant (missile)
-    constexpr float    kSnapDist     = 8.0f;    // yards: a jump farther than this snaps (new cast, teleport)
-    constexpr float    kMaxSpeed     = 120.0f;  // yards/s: clamp of the easing velocity
 
     // One recognition rule: a spell model by its geometry name (spellgeo.cpp), or a texture by its name
     // (spelltex.cpp), or a texture outside that table by its top-mip fingerprint hash (SpellTexFingerprint):
@@ -508,17 +493,6 @@ namespace
         double   at = 0.0;
         float    lx = 0.0f, ly = 0.0f, lz = 0.0f;
         double   lt = 0.0;
-        // v16: model-origin positions (the old spell light's orb): all matched model draws this frame,
-        // and the kCore model draws only
-        float    ox = 0.0f, oy = 0.0f, oz = 0.0f;
-        int      on = 0;
-        float    cox = 0.0f, coy = 0.0f, coz = 0.0f;
-        int      con = 0;
-        // v16: the eased light position: the last step's time and velocity
-        bool     hasT = false;
-        double   lastT = 0.0;
-        float    vx = 0.0f, vy = 0.0f, vz = 0.0f;
-        unsigned smoothFrame = 0;
     };
     Live g_live[kMaxSlots];
     unsigned g_frameNo = 0;
@@ -548,81 +522,6 @@ namespace
     }
 
     float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
-
-    // v16: the frame's target position of a hand / missile light: the model origins (the orb) first, then
-    // the bolt draw's vertex centre, then the vertex positions (particles, the trail's leading end).
-    bool LiveTarget(const Live& L, float out[3], const char** by = nullptr)
-    {
-        const char* src = "?";
-        if (L.con > 0)
-        {
-            out[0] = L.cox / L.con; out[1] = L.coy / L.con; out[2] = L.coz / L.con;
-            src = L.role == kMissile ? "the bolt's model origin" : "the hand model's origin";
-        }
-        else if (L.csn > 0)
-        {
-            out[0] = L.csx / L.csn; out[1] = L.csy / L.csn; out[2] = L.csz / L.csn;
-            src = L.role == kMissile ? "the bolt draw" : "the hand draw";
-        }
-        else if (L.on > 0)
-        {
-            out[0] = L.ox / L.on; out[1] = L.oy / L.on; out[2] = L.oz / L.on;
-            src = L.role == kMissile ? "the model origin" : "the hand model's origin";
-        }
-        else if (L.sn > 0)
-        {
-            out[0] = L.sx / L.sn; out[1] = L.sy / L.sn; out[2] = L.sz / L.sn;
-            src = L.role == kMissile ? "the trail's leading end" : "the hand particles' centre";
-        }
-        else
-            return false;
-        if (by)
-            *by = src;
-        return true;
-    }
-
-    // v16: ease a light toward the frame's target. The light's own velocity predicts the next position,
-    // so a straight flight has no lag, while a turn or an arc is rounded instead of jumping; a jump
-    // farther than kSnapDist snaps. Called once a frame (SpellLightGather).
-    void EaseLight(Live& L, const float tgt[3], double now)
-    {
-        if (!L.hasT)
-        {
-            for (int c = 0; c < 3; ++c) L.pos[c] = tgt[c];
-            L.vx = L.vy = L.vz = 0.0f;
-            L.hasT = true;
-            L.lastT = now;
-            return;
-        }
-        double dtD = now - L.lastT;
-        if (dtD < 0.001) dtD = 0.001;
-        if (dtD > 0.1) dtD = 0.1;
-        const float dt = static_cast<float>(dtD);
-        L.lastT = now;
-        const float pred[3] = { L.pos[0] + L.vx * dt, L.pos[1] + L.vy * dt, L.pos[2] + L.vz * dt };
-        const float ex = tgt[0] - pred[0], ey = tgt[1] - pred[1], ez = tgt[2] - pred[2];
-        const float err = sqrtf(ex * ex + ey * ey + ez * ez);
-        const float jx = tgt[0] - L.pos[0], jy = tgt[1] - L.pos[1], jz = tgt[2] - L.pos[2];
-        const float jump = sqrtf(jx * jx + jy * jy + jz * jz);
-        if (jump > kSnapDist || err > kSnapDist)
-        {
-            for (int c = 0; c < 3; ++c) L.pos[c] = tgt[c];
-            L.vx = L.vy = L.vz = 0.0f;
-            return;
-        }
-        const float tau = L.role == kMissile ? kSmoothMissile : kSmoothHand;
-        const float k = 1.0f - expf(-dt / tau);
-        const float nx = pred[0] + ex * k, ny = pred[1] + ey * k, nz = pred[2] + ez * k;
-        float nvx = (nx - L.pos[0]) / dt, nvy = (ny - L.pos[1]) / dt, nvz = (nz - L.pos[2]) / dt;
-        const float sp = sqrtf(nvx * nvx + nvy * nvy + nvz * nvz);
-        if (sp > kMaxSpeed)
-        {
-            const float s = kMaxSpeed / sp;
-            nvx *= s; nvy *= s; nvz *= s;
-        }
-        L.pos[0] = nx; L.pos[1] = ny; L.pos[2] = nz;
-        L.vx = nvx; L.vy = nvy; L.vz = nvz;
-    }
 
     // v10: a fire-missile particle (kFireTrail) is a world fire (a brazier, a campfire) when it keeps being
     // drawn at the same spot: the spot's first sighting is remembered in the slot and the draw is dropped
@@ -1278,26 +1177,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
     cy /= static_cast<float>(np);
     cz /= static_cast<float>(np);
 
-    // v16: the model's own origin (first bone c31..c33.w through c2..c5 and the inverse camera
-    // view-projection): the orb position the old spell light used. Spell hand models put it in the hand
-    // and missile models on the bolt; the mesh's vertex mean sat nearer the caster's body (the hand light
-    // showed at the chest) and jittered as the model turned (the missile light wobbled on curves).
-    float origin[3] = {};
-    bool haveOrigin = false;
-    if (hadVs)
-    {
-        float oc[3];
-        if (LampShaderOrigin(vs, oc))
-        {
-            const float dx = oc[0] - cx, dy = oc[1] - cy, dz = oc[2] - cz;
-            if (dx * dx + dy * dy + dz * dz <= kOriginMax * kOriginMax)
-            {
-                origin[0] = oc[0]; origin[1] = oc[1]; origin[2] = oc[2];
-                haveOrigin = true;
-            }
-        }
-    }
-
     float distPlayer = -1.0f;
     if (haveCam && havePlayer)
     {
@@ -1598,10 +1477,6 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
         L->sn = 0;
         L->csx = L->csy = L->csz = 0.0f;
         L->csn = 0;
-        L->ox = L->oy = L->oz = 0.0f;
-        L->on = 0;
-        L->cox = L->coy = L->coz = 0.0f;
-        L->con = 0;
         L->fbest = -1.0f;
     }
 
@@ -1685,24 +1560,12 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             }
         }
         if (!wasAlive)
-        {
             L->born = now;   // a new cast after the last one faded
-            L->hasT = false; // v16: a new cast starts at its first target, not eased from the last one
-            L->vx = L->vy = L->vz = 0.0f;
-        }
         L->seen = now;
         L->sx += wx;
         L->sy += wy;
         L->sz += wz;
         ++L->sn;
-        if (haveOrigin)
-        {
-            // v16: the model's own origin, the orb the old spell light followed
-            L->ox += origin[0] + cam[0];
-            L->oy += origin[1] + cam[1];
-            L->oz += origin[2] + cam[2];
-            ++L->on;
-        }
         if (role == kMissile && (R.flags & kFireTrail))
         {
             L->fx += wx;
@@ -1716,35 +1579,29 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             L->csy += cy + cam[1];
             L->csz += cz + cam[2];
             ++L->csn;
-            if (haveOrigin)
-            {
-                L->cox += origin[0] + cam[0];
-                L->coy += origin[1] + cam[1];
-                L->coz += origin[2] + cam[2];
-                ++L->con;
-            }
         }
+        const float* px = L->csn > 0 ? &L->csx : &L->sx;
+        const float* py = L->csn > 0 ? &L->csy : &L->sy;
+        const float* pz = L->csn > 0 ? &L->csz : &L->sz;
+        const float pn = static_cast<float>(L->csn > 0 ? L->csn : L->sn);
+        L->pos[0] = *px / pn;
+        L->pos[1] = *py / pn;
+        L->pos[2] = *pz / pn;
         L->beam = false;
-        // v16: L->pos is eased toward this frame's target once a frame in SpellLightGather (EaseLight).
         if (g_cfg.spelllight.log)
         {
             static double lastPosLog = 0.0;
             if (now - lastPosLog > 0.5)
             {
-                float tgt[3];
-                const char* by = nullptr;
-                if (LiveTarget(*L, tgt, &by))
+                lastPosLog = now;
+                float dp = -1.0f;
+                if (havePlayer)
                 {
-                    lastPosLog = now;
-                    float dp = -1.0f;
-                    if (havePlayer)
-                    {
-                        const float dx = tgt[0] - player[0], dy = tgt[1] - player[1], dz = tgt[2] - player[2];
-                        dp = sqrtf(dx * dx + dy * dy + dz * dz);
-                    }
-                    Log("spelllight: %s %s light placed by %s: %d draws this frame (%d core, %d origin), %.1f yd from the player",
-                        S.name, roleName, by, L->sn, L->csn, L->on, dp);
+                    const float dx = L->pos[0] - player[0], dy = L->pos[1] - player[1], dz = L->pos[2] - player[2];
+                    dp = sqrtf(dx * dx + dy * dy + dz * dz);
                 }
+                Log("spelllight: %s %s light placed by %s: %d draws this frame (%d core), %.1f yd from the player",
+                    S.name, roleName, L->csn > 0 ? "the bolt draw" : "the trail's leading end", L->sn, L->csn, dp);
             }
         }
     }
@@ -1786,21 +1643,13 @@ int SpellLightGather(const float cam[3], LampLight* out, int max)
         return true;
     };
 
-    for (Live& L : g_live)
+    for (const Live& L : g_live)
     {
         if (!L.used || L.spell < 0 || L.spell >= kSpellCount)
             continue;
         const double age = now - L.seen;
         if (age >= kFadeOut)
             continue;
-        // v16: once a frame, ease a hand / missile light toward the target this frame's draws gave
-        if (!L.beam && L.frame == g_frameNo && L.smoothFrame != g_frameNo)
-        {
-            L.smoothFrame = g_frameNo;
-            float tgt[3];
-            if (LiveTarget(L, tgt))
-                EaseLight(L, tgt, now);
-        }
         const SpellDef& S = kSpells[L.spell];
         float fade = static_cast<float>(1.0 - age / kFadeOut);
         const float fin = static_cast<float>(std::min(1.0, std::max(0.0, (now - L.born) / kFadeIn)));
