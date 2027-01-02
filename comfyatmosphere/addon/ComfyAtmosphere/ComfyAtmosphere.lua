@@ -3606,27 +3606,51 @@ local function NormalizeCastName(name)
 	end
 	return name;
 end
+-- v22 (2027-01-03, diagnostic): stage markers for the key-press path. Each goes into the CVar comfyCastProbe
+-- and is flushed one a frame by castFrame's OnUpdate (the DLL reads a CVar once a frame); comfyatmos.dll logs
+-- each change with the wall clock ("--- cast probe: ... --- (at HH:MM:SS.mmm)"). No effect on comfyCast.
+local castProbeQueue = {};
+local castProbeSeq = 0;
+local castProbeHooksLogged = false;
+local function CastProbe(msg)
+	if not HasCVar("comfyCastProbe") then
+		return;
+	end
+	table.insert(castProbeQueue, msg);
+end
 -- v21: the spell (or macro / item) name of an action slot, from a hidden GameTooltip of our own.
+-- v23 (2027-01-03, diagnostic): the v22 probe showed the wrapper IS called at the press (use:2:nil:nil) but the
+-- scan returns nil, so each step of the scan now reports: frame creation, SetAction's result, TextLeft1.
 local castScan = nil;
 local function CastScanActionName(slot)
 	if type(slot) ~= "number" or slot < 1 then
+		CastProbe("scan:badslot:" .. tostring(slot));
 		return nil;
 	end
 	if not castScan then
-		castScan = CreateFrame("GameTooltip", "ComfyCastScanTooltip", nil, "GameTooltipTemplate");
-		castScan:SetOwner(WorldFrame, "ANCHOR_NONE");
+		local okc, res = pcall(CreateFrame, "GameTooltip", "ComfyCastScanTooltip", nil, "GameTooltipTemplate");
+		if okc then
+			castScan = res;
+		end
+		CastProbe("scan:new:" .. tostring(okc) .. ":" .. tostring(castScan) .. ":" .. (okc and "" or string.sub(tostring(res), 1, 40)));
+		if not castScan then
+			return nil;
+		end
 	end
+	castScan:SetOwner(WorldFrame, "ANCHOR_NONE");
 	if castScan.ClearLines then
 		castScan:ClearLines();
 	end
-	if not castScan:SetAction(slot) then
-		castScan:Hide();
-		return nil;
-	end
+	-- v24 (2027-01-03): the client's own CastLib scans an action slot the same way and ignores SetAction's
+	-- return value, so read TextLeft1 even when SetAction returned nil (it did in the v23 test: scan:set:2:nil).
+	local setOk = castScan:SetAction(slot);
 	local text = getglobal("ComfyCastScanTooltipTextLeft1");
-	local name = text and text:GetText();
+	local raw = text and text:GetText();
+	CastProbe("scan:set:" .. tostring(slot) .. ":" .. tostring(setOk) .. ":" .. tostring(text ~= nil) .. ":" .. tostring(raw));
 	castScan:Hide();
-	return NormalizeCastName(name);
+	local norm = NormalizeCastName(raw);
+	CastProbe("scan:norm:" .. tostring(norm));
+	return norm;
 end
 -- v21: write the guessed name now; the events below confirm or clear it.
 local function SetCastLocal(name)
@@ -3644,18 +3668,6 @@ end
 -- v21: a press that only put the client into "click a target" mode is not a cast yet.
 local function CastIsTargeting()
 	return SpellIsTargeting and SpellIsTargeting();
-end
--- v22 (2027-01-03, diagnostic): stage markers for the key-press path. Each goes into the CVar comfyCastProbe
--- and is flushed one a frame by castFrame's OnUpdate (the DLL reads a CVar once a frame); comfyatmos.dll logs
--- each change with the wall clock ("--- cast probe: ... --- (at HH:MM:SS.mmm)"). No effect on comfyCast.
-local castProbeQueue = {};
-local castProbeSeq = 0;
-local castProbeHooksLogged = false;
-local function CastProbe(msg)
-	if not HasCVar("comfyCastProbe") then
-		return;
-	end
-	table.insert(castProbeQueue, msg);
 end
 -- v21: the press hooks. They run before the client's own Lua paths, which resolve these globals at call time.
 local castOriginalUseAction = UseAction;
