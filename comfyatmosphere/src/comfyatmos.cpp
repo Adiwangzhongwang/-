@@ -114,6 +114,15 @@ double Now()
     return static_cast<double>(t.QuadPart) * inv;
 }
 
+const char* WallClock()
+{
+    static char buf[16];
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    snprintf(buf, sizeof(buf), "%02u:%02u:%02u.%03u", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    return buf;
+}
+
 // The start-up measurement (2026-10-06, the owner: can the effects come in one by one at sign-in, not all at once?).
 // Every pass compiles its shaders through D3DCompile from here, so a wrapper times each one, and the first 90 s in
 // the world log each frame over 40 ms with the compiles inside it. The passes' own lines ("shaders compiled",
