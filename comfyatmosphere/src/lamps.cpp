@@ -1368,17 +1368,6 @@ bool LampDrawPoints(IDirect3DDevice9* dev, const LampDraw& d, float* outXYZ, int
     return got > 0;
 }
 
-// v16: the model's own origin (first bone c31..c33.w, in the view space spell models carry their bones
-// in) through c2..c5 and the inverse camera view-projection: the orb position the old spell light used.
-// g_c holds the constants LampDrawPoints read for this draw. False when the shader reads no bones.
-bool LampShaderOrigin(IDirect3DVertexShader9* vs, float out[3])
-{
-    if (!vs || !Analyse(vs).bones)
-        return false;
-    const float key[3] = { g_c[31 * 4 + 3], g_c[32 * 4 + 3], g_c[33 * 4 + 3] };
-    return ShaderToCamRel(key, out);
-}
-
 // View space (x right, y up, z forward) -> camera-relative world. A point's view coordinates are
 // p_view = p_camRel * R (R the view rotation), so p_camRel = p_view * R^T: out[c] = sum_i p[i] * R[c][i].
 bool LampViewToCamRel(const float p[3], float out[3])
