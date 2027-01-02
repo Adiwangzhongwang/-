@@ -5,6 +5,9 @@
 
 void   Log(const char* fmt, ...);
 double Now();
+// Local wall-clock time "HH:MM:SS.mmm" (v23, diagnostic): lets the log be lined up against other logs that
+// carry timestamps, such as nampower_debug.log's "Attempt cast" lines.
+const char* WallClock();
 
 // Minimal ID3DBlob. d3dcommon.h's definition is awkward under CINTERFACE, and only the two accessors are
 // needed to get bytecode or disassembly text out.
