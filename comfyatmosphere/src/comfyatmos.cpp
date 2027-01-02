@@ -1539,6 +1539,7 @@ namespace
         MistFileReady();   // the rain mist's texture asked of the loader until it is read
         SplashFileReady(); // and the rain splash's
         SpellAboveFrameBegin();
+        CVarsCastPoll();   // v22: read comfyCast now, before the cast gate below (CVarsPoll runs later in the frame)
         SpellLightFrameBegin();
         SpellsFrameEnd();
         // Swimming: the water fills the screen and its cost is the frame's (water.cpp). A frame log of 12 s, once
