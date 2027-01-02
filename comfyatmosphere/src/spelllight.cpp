@@ -1627,7 +1627,14 @@ void SpellLightNoteDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv
             }
         }
         if (!wasAlive)
+        {
             L->born = now;   // a new cast after the last one faded
+            // v23 (diagnostic, 2027-01-03): a hand light coming back after being dark, with the wall clock, so
+            // the log can be lined up against nampower_debug.log's "Attempt cast" (the key press) and the
+            // "--- player cast" line (the DLL reading comfyCast). The owner's test: idle 3 s+, press once.
+            if (role == kHand && g_cfg.spelllight.log)
+                Log("spelllight: %s hand light first placed after dark at %s", S.name, WallClock());
+        }
         L->seen = now;
         L->sx += wx;
         L->sy += wy;
